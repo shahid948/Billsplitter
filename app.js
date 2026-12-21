@@ -3,10 +3,14 @@
    Hisaab: bill splitter
    - All money is stored as integer paise/cents to avoid
      floating-point errors (₹10.10 => 1010).
-   - Data lives in localStorage, so no server is needed.
+   - Groups and expenses live in the cloud (Firebase) so friends can share them.
+     Without firebase-config.js filled in, a local demo mode is used instead.
    ========================================================= */
 
-const STORE_KEY = 'hisaab.v1';
+import { createBackend } from './backend.js';
+import { siteUrl } from './firebase-config.js';
+
+const STORE_KEY = 'hisaab.v1'; // now only holds theme, last group, and groups from the old offline version
 const CURRENCIES = ['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'AUD', 'CAD', 'JPY', 'NPR', 'LKR', 'BDT', 'THB', 'MYR'];
 const CATS = [
   ['food', 'Food & drinks', '🍽️'], ['groceries', 'Groceries', '🛒'], ['transport', 'Transport', '🚕'],
@@ -25,22 +29,26 @@ const TABS = [
 ];
 
 /* ---------------- State ---------------- */
-let state = load();
+let backend = null;
+let legacy = [];                 // groups saved by the old, offline-only version of the app
+let state = load();              // state.groups = live groups from the server (never saved on this device)
+const session = { user: null, ready: false, groupsLoaded: false, error: '' };
 const ui = { tab: 'expenses', search: '', cat: '', member: '', simplify: true };
 let form = null; // the expense/payment currently being edited in the modal
+let unsubGroups = null, unsubExp = null, watchedGid = null, lastUid = null, pendingActive = null, joining = false;
 
 function load() {
-  try {
-    const s = JSON.parse(localStorage.getItem(STORE_KEY));
-    if (s && Array.isArray(s.groups)) return s;
-  } catch (e) { /* storage blocked or corrupt: start fresh */ }
-  return { groups: [], active: null, theme: 'auto' };
+  let s = null;
+  try { s = JSON.parse(localStorage.getItem(STORE_KEY)); } catch (e) { /* ignore */ }
+  legacy = s && Array.isArray(s.groups) ? s.groups.filter(g => g && Array.isArray(g.members) && Array.isArray(g.expenses)) : [];
+  return { groups: [], active: s?.active || null, theme: s?.theme || 'auto' };
 }
 function save() {
-  try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); }
-  catch (e) { toast('Could not save. Browser storage is full or blocked.'); }
+  try { localStorage.setItem(STORE_KEY, JSON.stringify({ groups: legacy, active: state.active, theme: state.theme })); }
+  catch (e) { /* storage blocked: only the theme is not remembered */ }
 }
 const G = () => state.groups.find(g => g.id === state.active) || null;
+const isOwner = g => !!g && g.ownerUid === session.user?.uid;
 
 /* ---------------- Helpers ---------------- */
 const $ = (s, root = document) => root.querySelector(s);
@@ -238,12 +246,22 @@ function buildExpense(f, sp, pp, prev) {
 }
 
 /* ---------------- Rendering ---------------- */
+function loadingHTML() { return '<div class="card empty"><div class="big">⏳</div><h3>Loading…</h3></div>'; }
+
 function render() {
   applyTheme();
   renderGroupSelect();
+  renderUserBtn();
+  const app = $('#app');
+  $('#fab').hidden = true;
+  if (session.error) { app.dataset.view = 'error'; app.innerHTML = emptyHTML('⚠️', 'Could not start Hisaab', esc(session.error), '<button class="btn primary" data-act="reload">Try again</button>'); return; }
+  if (!session.ready) { app.dataset.view = 'loading'; app.innerHTML = loadingHTML(); return; }
+  if (!session.user) { if (app.dataset.view !== 'login') renderLogin(); return; }
+  if (!session.groupsLoaded) { app.dataset.view = 'loading'; app.innerHTML = loadingHTML(); return; }
+  app.dataset.view = 'app';
   const g = G();
-  $('#fab').hidden = !g || g.members.length < 2 || ['members', 'settings'].includes(ui.tab);
-  if (!g) { $('#app').innerHTML = welcomeHTML(); return; }
+  if (!g) { app.innerHTML = welcomeHTML(); return; }
+  $('#fab').hidden = g.members.length < 2 || ['members', 'settings'].includes(ui.tab);
 
   const b = balances(g);
   const spend = sum(g.expenses.filter(e => e.type !== 'payment').map(e => e.amount));
@@ -258,7 +276,8 @@ function render() {
     case 'settings': panel = settingsPanel(g); break;
     default: panel = expensesPanel(g);
   }
-  $('#app').innerHTML = heroHTML(g, b, spend, open) +
+  if (!g.loaded && !['members', 'settings'].includes(ui.tab)) panel = loadingHTML();
+  app.innerHTML = heroHTML(g, b, spend, open) +
     `<nav class="tabs" role="tablist">${TABS.map(([id, l]) => `<button class="tab ${ui.tab === id ? 'on' : ''}" role="tab" aria-selected="${ui.tab === id}" data-act="tab" data-v="${id}">${l}</button>`).join('')}</nav>` +
     `<section id="panel">${panel}</section>`;
 }
@@ -266,7 +285,13 @@ function render() {
 function renderGroupSelect() {
   const sel = $('#groupSelect');
   sel.hidden = !state.groups.length;
-  sel.innerHTML = state.groups.map(g => `<option value="${g.id}" ${g.id === state.active ? 'selected' : ''}>${esc(g.name)}</option>`).join('');
+  sel.innerHTML = state.groups.map(g => `<option value="${esc(g.id)}" ${g.id === state.active ? 'selected' : ''}>${esc(g.name)}</option>`).join('');
+}
+function renderUserBtn() {
+  const u = session.user, b = $('#userBtn');
+  $('.group-switch').hidden = !u;
+  b.hidden = !u;
+  if (u) b.textContent = ([...(u.name || '?').trim()][0] || '?').toUpperCase();
 }
 
 function applyTheme() {
@@ -280,24 +305,28 @@ function applyTheme() {
 
 function welcomeHTML() {
   const feats = [
+    ['📱', 'Everyone adds their own', 'Friends join with a link and add expenses from their own phone'],
+    ['🔒', 'Only you can delete yours', 'Nobody can edit or remove an expense someone else added'],
     ['⚖️', 'Six ways to split', 'Equal, exact, percentage, shares, adjustments or item by item'],
     ['🧾', 'Itemized receipts', 'Tax, GST, service charge, tip and discounts shared fairly'],
-    ['👥', 'Multiple payers', 'Two friends paid one bill? Record both amounts'],
     ['🔁', 'Fewest payments', 'Simplifies a web of debts into the minimum transfers'],
     ['📲', 'UPI and WhatsApp', 'Pay with one tap and share the summary with the group'],
     ['💱', 'Any currency', 'Pick the group currency and convert foreign bills'],
-    ['📊', 'Insights', 'Spending by category, person and month'],
-    ['💾', 'Backup and export', 'JSON backup, import and CSV for Excel'],
+    ['📊', 'Insights and export', 'Spending by category and person, CSV for Excel'],
   ];
+  const first = esc((session.user.name || '').split(' ')[0]);
+  const mig = legacy.length ? `<div class="card pad migrate"><b>You have ${legacy.length} group${legacy.length > 1 ? 's' : ''} saved on this device from the old version.</b>
+      <p class="hint" style="margin:4px 0 12px">Move ${legacy.length > 1 ? 'them' : 'it'} into your account so you can invite friends. A backup file downloads first.</p>
+      <button class="btn primary" data-act="migrate">Move my old groups to my account</button></div>` : '';
   return `<section class="welcome">
-    <h1>Split any bill.<br><em>Keep every friend.</em></h1>
-    <p class="lead">Trips, flatmates, dinners, office lunches, weddings. Hisaab keeps the account so nobody has to remember who paid for the cab.</p>
+    <h1>Hi ${first}.<br><em>Let's split something.</em></h1>
+    <p class="lead">Create a group, send the invite link, and everyone adds their own expenses from their own phone. Hisaab keeps the account.</p>
+    ${mig}
     <div class="row-btns">
       <button class="btn primary lg" data-act="new-group">Create a group</button>
       <button class="btn ghost lg" data-act="demo">Try a demo trip</button>
     </div>
     <ul class="feature-grid">${feats.map(([i, t, d]) => `<li><span class="fi">${i}</span><b>${t}</b><span>${d}</span></li>`).join('')}</ul>
-    <p class="fine">Everything is saved in this browser only. No sign-up, no ads, no server.</p>
   </section>`;
 }
 
@@ -329,7 +358,7 @@ function emptyHTML(icon, title, text, action = '') {
 
 /* ----- Expenses tab ----- */
 function expensesPanel(g) {
-  if (g.members.length < 2) return emptyHTML('👥', 'Add people first', 'A group needs at least two people before you can split anything.', '<button class="btn primary" data-act="tab" data-v="members">Add people</button>');
+  if (g.members.length < 2) return emptyHTML('👥', 'Invite your friends', 'A group needs at least two people. Send an invite link, or add their names yourself.', '<button class="btn primary" data-act="tab" data-v="members">Invite or add people</button>');
   return `<div class="toolbar">
       <input class="input search" type="search" placeholder="Search expenses, people, notes…" data-ui="search" value="${esc(ui.search)}" aria-label="Search">
       <select class="input" data-ui="cat" aria-label="Filter by category"><option value="">All categories</option>${CATS.map(([id, l, i]) => `<option value="${id}" ${ui.cat === id ? 'selected' : ''}>${i} ${l}</option>`).join('')}</select>
@@ -378,7 +407,7 @@ function rowHTML(g, e) {
     if (g.me === e.from) me = '<small class="pos">you paid</small>';
     else if (g.me === e.to) me = '<small class="neg">you received</small>';
     return `<button class="row is-pay" data-act="edit" data-id="${e.id}">${date}<span class="row-ico">💸</span>
-      <span class="row-main"><span class="row-title">${esc(mName(g, e.from))} paid ${esc(mName(g, e.to))}</span><span class="row-sub">Settlement${e.notes ? ' · ' + esc(e.notes) : ''}</span></span>
+      <span class="row-main"><span class="row-title">${esc(mName(g, e.from))} paid ${esc(mName(g, e.to))}</span><span class="row-sub">Settlement · by ${esc(byLabel(g, e))}${e.notes ? ' · ' + esc(e.notes) : ''}</span></span>
       <span class="row-amt"><b class="mono">${fmt(e.amount)}</b>${me}</span></button>`;
   }
   const cat = CAT[e.category] || CAT.other;
@@ -394,7 +423,7 @@ function rowHTML(g, e) {
         : diff < 0 ? `<small class="neg">you owe ${fmt(-diff)}</small>` : '<small>you\'re even</small>';
   }
   return `<button class="row" data-act="edit" data-id="${e.id}">${date}<span class="row-ico">${cat.icon}</span>
-    <span class="row-main"><span class="row-title">${esc(e.desc)}</span><span class="row-sub">${payer} · split ${mode} · ${e.shares.length} ${e.shares.length === 1 ? 'person' : 'people'}</span></span>
+    <span class="row-main"><span class="row-title">${esc(e.desc)}</span><span class="row-sub">${payer} · split ${mode} · by ${esc(byLabel(g, e))}</span></span>
     <span class="row-amt"><b class="mono">${fmt(e.amount)}</b>${me}</span></button>`;
 }
 
@@ -510,65 +539,79 @@ function insightsPanel(g) {
 
 /* ----- People tab ----- */
 function membersPanel(g) {
-  const rows = g.members.map(m => `<div class="member">${avatar(m)}
-      <input class="input bare" data-mname="${m.id}" value="${esc(m.name)}" maxlength="30" aria-label="Name">
-      <input class="input bare upi" data-mupi="${m.id}" value="${esc(m.upi || '')}" placeholder="UPI ID (optional)" aria-label="UPI ID for ${esc(m.name)}">
-      <button class="chip ${g.me === m.id ? 'on' : ''}" data-act="set-me" data-id="${m.id}" title="Mark this person as you">${g.me === m.id ? '★ Me' : '☆ Me'}</button>
-      <button class="icon-btn" data-act="del-member" data-id="${m.id}" title="Remove ${esc(m.name)}" aria-label="Remove ${esc(m.name)}">✕</button>
-    </div>`).join('');
-  return `<form class="card add-member" data-form="add-member">
-      <input class="input" name="name" placeholder="Add a person, e.g. Riya" maxlength="30" required aria-label="Name">
-      <input class="input" name="upi" placeholder="UPI ID (optional), e.g. riya@okicici" aria-label="UPI ID">
-      <button class="btn primary">Add person</button>
+  const owner = isOwner(g), me = session.user.uid;
+  const rows = g.members.map(m => {
+    const mine = m.uid === me, editable = mine || !m.uid;
+    const tag = mine ? '<span class="chip on">You</span>'
+      : m.uid ? '<span class="chip">Joined</span>'
+        : !g.me ? `<button class="chip" data-act="claim" data-id="${esc(m.id)}" title="Link this name to your account">This is me</button>`
+          : '<span class="chip">Not joined</span>';
+    const act = !m.uid ? `<button class="icon-btn" data-act="del-member" data-id="${esc(m.id)}" title="Remove ${esc(m.name)}" aria-label="Remove ${esc(m.name)}">✕</button>`
+      : owner && !mine ? `<button class="icon-btn" data-act="kick" data-id="${esc(m.id)}" title="Remove ${esc(m.name)} from the group" aria-label="Remove ${esc(m.name)} from the group">⏏</button>` : '<span></span>';
+    return `<div class="member">${avatar(m)}
+      <input class="input bare" data-mname="${esc(m.id)}" value="${esc(m.name)}" maxlength="30" aria-label="Name" ${editable ? '' : 'disabled'}>
+      <input class="input bare upi" data-mupi="${esc(m.id)}" value="${esc(m.upi || '')}" placeholder="${editable ? 'UPI ID (optional)' : 'No UPI ID'}" aria-label="UPI ID for ${esc(m.name)}" ${editable ? '' : 'disabled'}>
+      ${tag}${act}</div>`;
+  }).join('');
+  return `<div class="card pad invite">
+      <h3 class="section-title" style="margin:0 0 6px">Invite friends</h3>
+      <p class="hint" style="margin:0 0 10px">Anyone with this link can join <b>${esc(g.name)}</b>, see all expenses and add their own. Share it only with people you trust.</p>
+      <div class="invite-link mono">${esc(inviteLink(g))}</div>
+      <div class="btn-stack"><button class="btn primary" data-act="invite-wa">Share on WhatsApp</button><button class="btn ghost" data-act="invite-copy">📋 Copy link</button></div>
+    </div>
+    <h3 class="section-title">People in this group</h3>
+    <form class="card add-member" data-form="add-member">
+      <input class="input" name="name" placeholder="Add a name, e.g. Riya (not on the app yet)" maxlength="30" required aria-label="Name">
+      <input class="input" name="upi" placeholder="UPI ID (optional)" aria-label="UPI ID">
+      <button class="btn primary">Add</button>
     </form>
-    <p class="hint" style="margin-top:12px">Tap a name to rename it. Mark yourself with ★ Me to see "you owe / you lent" on every bill. Someone who joined later can simply be left out of earlier bills.</p>
-    ${g.members.length ? `<div class="card">${rows}</div>` : ''}`;
+    <p class="hint" style="margin-top:12px">Names added here can be used in splits right away. When that friend opens your invite link they pick their name and it becomes their account. You can only rename yourself or friends who have not joined.</p>
+    <div class="card">${rows}</div>`;
 }
 
 /* ----- Settings tab ----- */
 function settingsPanel(g) {
+  const owner = isOwner(g), u = session.user;
   return `<div class="settings-grid">
     <div class="card pad">
       <h3 class="section-title" style="margin-top:0">Group</h3>
-      <label class="field"><span>Group name</span><input data-gs="name" value="${esc(g.name)}" maxlength="40"></label>
-      <label class="field"><span>Currency</span><select data-gs="currency">${CURRENCIES.map(c => `<option ${c === g.currency ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
-      <p class="hint" style="margin:0">Changing currency only changes the symbol. Amounts are not converted. For a bill in another currency, use "Paid in another currency?" when adding it.</p>
+      <label class="field"><span>Group name</span><input data-gs="name" value="${esc(g.name)}" maxlength="40" ${owner ? '' : 'disabled'}></label>
+      <label class="field"><span>Currency</span><select data-gs="currency" ${owner ? '' : 'disabled'}>${CURRENCIES.map(c => `<option ${c === g.currency ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
+      <p class="hint" style="margin:0">${owner ? 'Changing currency only changes the symbol. Amounts are not converted. For a bill in another currency, use "Paid in another currency?" when adding it.' : 'Only the person who created the group can change its name or currency.'}</p>
     </div>
     <div class="card pad">
-      <h3 class="section-title" style="margin-top:0">Backup and export</h3>
+      <h3 class="section-title" style="margin-top:0">Your account</h3>
+      <p style="margin:0 0 10px"><b>${esc(u.name)}</b><br><span class="hint" style="margin:0">${esc(u.phone || u.email || 'Demo user')}</span></p>
+      <div class="btn-stack"><button class="btn ghost sm" data-act="account">Edit name or delete account</button><button class="btn ghost sm" data-act="signout">Sign out</button></div>
+    </div>
+    <div class="card pad">
+      <h3 class="section-title" style="margin-top:0">Export</h3>
       <div class="btn-stack">
         <button class="btn ghost sm" data-act="export-json">⬇ Backup this group (JSON)</button>
-        <button class="btn ghost sm" data-act="export-all">⬇ Backup all groups</button>
         <button class="btn ghost sm" data-act="export-csv">⬇ Export CSV (Excel)</button>
-        <button class="btn ghost sm" data-act="import">⬆ Import backup</button>
       </div>
-      <p class="hint" style="margin:12px 0 0">Data lives only in this browser. Send a backup file to a friend so they can import it on their phone.</p>
+      <p class="hint" style="margin:12px 0 0">Your groups are stored safely in your account, so you can open them from any phone.</p>
     </div>
     <div class="card pad">
-      <h3 class="section-title" style="margin-top:0">How the split modes work</h3>
+      <h3 class="section-title" style="margin-top:0">Who can do what</h3>
       <ul class="how">
-        <li><b>Equally</b>: tick who shares the bill.</li>
-        <li><b>Exact amounts</b>: type each person's amount.</li>
-        <li><b>Percentages</b>: must add up to 100%.</li>
-        <li><b>Shares</b>: ratios, e.g. couple = 2, kid = 0.5.</li>
-        <li><b>Adjustment</b>: equal split plus or minus extra for someone.</li>
-        <li><b>Itemized</b>: per-item with tax, service charge, tip and discount.</li>
+        <li>Everyone in the group can <b>see</b> all expenses and <b>add</b> their own.</li>
+        <li>You can <b>edit or delete only the expenses you added</b>. Nobody else can change yours.</li>
+        <li>Only the group creator can rename the group, remove people or delete the group.</li>
       </ul>
     </div>
     <div class="card pad">
-      <h3 class="section-title" style="margin-top:0">Danger zone</h3>
-      <div class="btn-stack">
-        <button class="btn ghost sm danger" data-act="clear-expenses">Clear all expenses</button>
-        <button class="btn ghost sm danger" data-act="delete-group">Delete this group</button>
-        <button class="btn ghost sm danger" data-act="reset-all">Erase everything</button>
-      </div>
+      <h3 class="section-title" style="margin-top:0">${owner ? 'Danger zone' : 'Leave group'}</h3>
+      <div class="btn-stack">${owner
+        ? '<button class="btn ghost sm danger" data-act="delete-group">Delete group for everyone</button>'
+        : '<button class="btn ghost sm danger" data-act="leave-group">Leave this group</button>'}</div>
     </div>
   </div>`;
 }
 
 /* ---------------- Modals ---------------- */
-function openModal(html) {
-  $('#modalRoot').innerHTML = `<div class="overlay" data-overlay><div class="modal" role="dialog" aria-modal="true">${html}</div></div>`;
+function openModal(html, opts = {}) {
+  $('#modalRoot').innerHTML = `<div class="overlay" ${opts.lock ? 'data-lock' : 'data-overlay'}><div class="modal" role="dialog" aria-modal="true">${html}</div></div>`;
   document.body.classList.add('noscroll');
   $('#toast').classList.remove('show'); // don't let an old notification cover the pop-up
   // Focus the first field right away on desktop (on phones it would pop the keyboard over the form)
@@ -592,8 +635,8 @@ function groupModal() {
     <div class="modal-body">
       <label class="field"><span>Group name</span><input name="name" required maxlength="40" placeholder="Goa trip, Flat 302, Office lunch…" autofocus></label>
       <label class="field"><span>Currency</span><select name="currency">${CURRENCIES.map(c => `<option>${c}</option>`).join('')}</select></label>
-      <label class="field"><span>People (one per line, or separated by commas)</span><textarea name="members" rows="4" placeholder="Me&#10;Riya&#10;Kabir"></textarea></label>
-      <label class="check"><input type="checkbox" name="meFirst" checked> The first name is me</label>
+      <label class="field"><span>Other people (optional)</span><textarea name="members" rows="3" placeholder="Riya&#10;Kabir"></textarea></label>
+      <p class="hint">You are added automatically as <b>${esc(session.user.name)}</b>. Friends not typed here can join later with an invite link.</p>
     </div>
     <div class="modal-foot"><span class="status"></span><button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn primary">Create group</button></div>
   </form>`);
@@ -611,10 +654,10 @@ function newForm(g, e) {
     fx: false, fxAmount: '', fxRate: '',
   };
   if (!e) return blank;
-  if (e.type === 'payment') return { kind: 'payment', id: e.id, from: e.from, to: e.to, amount: (e.amount / 100).toString(), date: e.date, notes: e.notes || '' };
+  if (e.type === 'payment') return { kind: 'payment', id: e.id, from: e.from, to: e.to, amount: (e.amount / 100).toString(), date: e.date, notes: e.notes || '', createdBy: e.createdBy, createdByName: e.createdByName, readOnly: isRO(e) };
   const c = e.config || {};
   return {
-    ...blank, ...c, id: e.id, desc: e.desc, amount: (e.amount / 100).toString(), date: e.date, category: e.category, notes: e.notes || '',
+    ...blank, ...c, id: e.id, createdBy: e.createdBy, createdByName: e.createdByName, readOnly: isRO(e), desc: e.desc, amount: (e.amount / 100).toString(), date: e.date, category: e.category, notes: e.notes || '',
     payMode: c.payMode || (e.payers.length > 1 ? 'multi' : 'single'),
     payer: e.payers[0]?.[0] || blank.payer,
     payers: c.payers || Object.fromEntries(e.payers.map(([i, v]) => [i, (v / 100).toString()])),
@@ -641,17 +684,22 @@ function openExpense(e, preset) {
 
 function renderFormModal() {
   const g = G(), f = form;
-  const isPay = f.kind === 'payment';
-  const title = f.id ? (isPay ? 'Edit payment' : 'Edit expense') : (isPay ? 'Record a payment' : 'Add expense');
+  const isPay = f.kind === 'payment', ro = !!f.readOnly;
+  const what = isPay ? 'payment' : 'expense';
+  const title = ro ? `View ${what}` : f.id ? `Edit ${what}` : (isPay ? 'Record a payment' : 'Add expense');
   const kindSeg = f.id ? '' : `<div class="seg kind">
       <button type="button" class="${!isPay ? 'on' : ''}" data-act="kind" data-v="expense">🧾 Expense</button>
       <button type="button" class="${isPay ? 'on' : ''}" data-act="kind" data-v="payment">💸 Payment / loan</button></div>`;
-  openModal(`<div class="modal-head"><h2>${title}</h2><button class="icon-btn" data-act="close" aria-label="Close">✕</button></div>
-    <div class="modal-body">${kindSeg}${isPay ? paymentFormHTML(g) : expenseFormHTML(g)}</div>
-    <div class="modal-foot"><div id="formStatus" class="status"></div>
+  const who = f.createdBy ? byLabel(g, f) : '';
+  const foot = ro
+    ? `<div class="status">Added by <b>${esc(who)}</b>. Only they can edit or delete it.</div><button class="btn" data-act="close">Close</button>`
+    : `<div id="formStatus" class="status"></div>
       ${f.id ? '<button class="btn ghost danger" data-act="delete-entry">Delete</button>' : ''}
-      <button class="btn primary" data-act="save-entry">Save</button></div>`);
-  updateStatus();
+      <button class="btn primary" data-act="save-entry">Save</button>`;
+  openModal(`<div class="modal-head"><h2>${title}</h2><button class="icon-btn" data-act="close" aria-label="Close">✕</button></div>
+    <div class="modal-body"><fieldset class="ro" ${ro ? 'disabled' : ''}>${kindSeg}${isPay ? paymentFormHTML(g) : expenseFormHTML(g)}</fieldset></div>
+    <div class="modal-foot">${foot}</div>`);
+  if (!ro) updateStatus();
 }
 
 function paymentFormHTML(g) {
@@ -797,6 +845,7 @@ function updateStatus() {
 
 function saveEntry() {
   const g = G(), f = form;
+  if (!g || f.readOnly) return;
   const prev = f.id && g.expenses.find(e => e.id === f.id);
   let entry;
   if (f.kind === 'payment') {
@@ -809,8 +858,11 @@ function saveEntry() {
     if (!sp.ok || !pp.ok) { updateStatus(); shake(); return; }
     entry = buildExpense(f, sp, pp, prev);
   }
-  if (prev) g.expenses[g.expenses.indexOf(prev)] = entry; else g.expenses.push(entry);
-  save(); closeModal();
+  entry.createdBy = prev?.createdBy || session.user.uid;
+  entry.createdByName = prev?.createdByName || session.user.name;
+  // Saved instantly on this phone, then synced. If the server refuses, we tell the person.
+  backend.saveExpense(g.id, entry).catch(fail);
+  closeModal();
   if (ui.tab !== 'settle') ui.tab = 'expenses';
   render();
   toast(prev ? 'Changes saved' : entry.type === 'payment' ? 'Payment recorded' : 'Expense added');
@@ -821,11 +873,12 @@ function shake() {
 }
 
 function deleteEntry(id) {
-  const g = G(), i = g.expenses.findIndex(e => e.id === id);
-  if (i < 0) return;
-  const [e] = g.expenses.splice(i, 1);
-  save(); closeModal(); render();
-  toast('Entry deleted', () => { g.expenses.splice(i, 0, e); save(); render(); });
+  const g = G(), e = g.expenses.find(x => x.id === id);
+  if (!e) return;
+  if (isRO(e)) { toast(`Only ${byLabel(g, e)} can delete this.`); return; }
+  backend.deleteExpense(g.id, id).catch(fail);
+  closeModal(); render();
+  toast('Entry deleted', () => backend.saveExpense(g.id, e).catch(fail));
 }
 
 /* ---------------- Toast ---------------- */
@@ -862,49 +915,262 @@ function exportCSV(g) {
   download(`${slug(g.name)}.csv`, '﻿' + [head, ...rows].map(r => r.map(q).join(',')).join('\r\n'), 'text/csv;charset=utf-8');
 }
 
-function validGroup(x) {
-  return x && typeof x.name === 'string' && Array.isArray(x.members) && Array.isArray(x.expenses) &&
-    x.members.every(m => m && m.id && typeof m.name === 'string');
-}
-function importFile(file) {
-  const r = new FileReader();
-  r.onload = () => {
-    try {
-      const data = JSON.parse(r.result);
-      const groups = Array.isArray(data.groups) ? data.groups : [data];
-      const ok = groups.filter(validGroup);
-      if (!ok.length) throw new Error('bad');
-      ok.forEach(gr => {
-        if (state.groups.some(x => x.id === gr.id)) { gr.id = uid(); gr.name += ' (imported)'; }
-        gr.currency = CURRENCIES.includes(gr.currency) ? gr.currency : 'INR';
-        state.groups.push(gr);
-      });
-      state.active = ok[ok.length - 1].id; ui.tab = 'expenses';
-      save(); render(); toast(`Imported ${ok.length} group${ok.length > 1 ? 's' : ''}`);
-    } catch { toast('That file is not a Hisaab backup'); }
-  };
-  r.readAsText(file);
-}
-
-async function copyText(text) {
-  try { await navigator.clipboard.writeText(text); toast('Summary copied'); }
+async function copyText(text, msg = 'Summary copied') {
+  try { await navigator.clipboard.writeText(text); toast(msg); }
   catch {
     const ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select();
-    try { document.execCommand('copy'); toast('Summary copied'); } catch { toast('Could not copy'); }
+    try { document.execCommand('copy'); toast(msg); } catch { toast('Could not copy'); }
     ta.remove();
   }
 }
 
+/* ---------------- Login ---------------- */
+const login = { step: 'phone', cc: '+91', phone: '', busy: false, err: '', confirmation: null, e164: '' };
+const COUNTRIES = [['+91', 'India +91'], ['+1', 'US/Canada +1'], ['+44', 'UK +44'], ['+971', 'UAE +971'], ['+65', 'Singapore +65'], ['+61', 'Australia +61'],
+  ['+977', 'Nepal +977'], ['+94', 'Sri Lanka +94'], ['+880', 'Bangladesh +880'], ['+60', 'Malaysia +60'], ['+966', 'Saudi +966'], ['+974', 'Qatar +974']];
+
+function errMsg(e) {
+  const m = {
+    'permission-denied': 'You do not have permission to do that.',
+    'auth/invalid-phone-number': 'That phone number does not look right.',
+    'auth/too-many-requests': 'Too many attempts. Please wait a few minutes and try again.',
+    'auth/invalid-verification-code': 'Wrong code. Check the SMS and try again.',
+    'auth/code-expired': 'That code expired. Please ask for a new one.',
+    'auth/network-request-failed': 'No internet connection.',
+    'auth/popup-closed-by-user': '', 'auth/cancelled-popup-request': '',
+    'auth/billing-not-enabled': 'SMS login is not switched on yet for this app. Please use Google sign-in.',
+    'auth/operation-not-allowed': 'This sign-in method is not turned on yet.',
+    'auth/unauthorized-domain': 'This website address is not authorised in Firebase yet (see SETUP.md).',
+    'auth/captcha-check-failed': 'Verification failed. Refresh the page and try again.',
+    'auth/quota-exceeded': 'Today\'s SMS limit is reached. Please use Google sign-in.',
+    'auth/requires-recent-login': 'For security, sign out, sign in again, then retry.',
+    'unavailable': 'No internet connection. Try again when you are online.',
+  }[e?.code || ''];
+  return m !== undefined ? m : (e?.message || 'Something went wrong. Please try again.');
+}
+const fail = e => { const m = errMsg(e); if (m) toast(m); };
+
+function loginHTML() {
+  const demo = backend?.mode === 'demo';
+  const phoneStep = `<form data-form="login-phone" novalidate>
+      <label class="field"><span>Mobile number</span>
+        <div class="phone-row">
+          <select name="cc" aria-label="Country code">${COUNTRIES.map(([c, l]) => `<option value="${c}" ${c === login.cc ? 'selected' : ''}>${l}</option>`).join('')}</select>
+          <input name="phone" type="tel" inputmode="tel" autocomplete="tel-national" placeholder="98765 43210" value="${esc(login.phone)}" aria-label="Mobile number" ${login.busy ? 'disabled' : ''}>
+        </div></label>
+      <button class="btn primary lg block" ${login.busy ? 'disabled' : ''}>${login.busy ? 'Sending…' : 'Send OTP'}</button>
+    </form>
+    <div class="or"><span>or</span></div>
+    <button class="btn ghost lg block" data-act="login-google" ${login.busy ? 'disabled' : ''}><span class="g">G</span> Continue with Google</button>`;
+  const otpStep = `<form data-form="login-otp" novalidate>
+      <p class="help" style="margin-top:0">We sent a 6-digit code to <b>${esc(login.e164)}</b>. <button type="button" class="link" data-act="login-back">Change number</button></p>
+      <label class="field"><span>Enter OTP</span><input class="otp mono" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="••••••" ${login.busy ? 'disabled' : ''} autofocus></label>
+      <button class="btn primary lg block" ${login.busy ? 'disabled' : ''}>${login.busy ? 'Checking…' : 'Verify and continue'}</button>
+      <button type="button" class="link" style="margin-top:12px" data-act="login-resend">Did not get it? Send again</button>
+    </form>`;
+  return `<section class="login"><div class="card pad login-card">
+      <span class="logo big">₹</span>
+      <h1>Welcome to Hisaab</h1>
+      <p class="lead-sm">Split bills with friends. Everyone adds their own expenses from their own phone.</p>
+      ${demo ? '<p class="demo-note"><b>Demo mode.</b> Data stays on this device. Type any number, the OTP is always <b class="mono">123456</b>.</p>' : ''}
+      ${login.err ? `<p class="form-err" role="alert">${esc(login.err)}</p>` : ''}
+      ${login.step === 'phone' ? phoneStep : otpStep}
+      <div id="recaptcha"></div>
+      <p class="fine" style="margin-top:18px">By continuing you agree to the <a href="terms.html">Terms</a> and <a href="privacy.html">Privacy Policy</a>.</p>
+    </div></section>`;
+}
+function renderLogin() {
+  const app = $('#app');
+  app.dataset.view = 'login';
+  app.innerHTML = loginHTML();
+  $('#fab').hidden = true;
+  if (!login.busy) $(login.step === 'otp' ? '[name="code"]' : '[name="phone"]', app)?.focus();
+}
+
+async function sendOtp(e164) {
+  login.e164 = e164; login.busy = true; login.err = ''; renderLogin();
+  try { login.confirmation = await backend.startPhone(e164, 'recaptcha'); login.step = 'otp'; }
+  catch (e) { login.err = errMsg(e); login.step = 'phone'; }
+  login.busy = false; renderLogin();
+}
+async function verifyOtp(code) {
+  if (!/^\d{6}$/.test(code)) { login.err = 'Enter the 6-digit code.'; renderLogin(); return; }
+  login.busy = true; login.err = ''; renderLogin();
+  try { await login.confirmation.confirm(code); login.step = 'phone'; login.confirmation = null; login.phone = ''; }
+  catch (e) { login.err = errMsg(e); }
+  login.busy = false;
+  if (!session.user) renderLogin();
+}
+async function loginGoogle() {
+  login.err = '';
+  try { await backend.signInGoogle(); } catch (e) { login.err = errMsg(e); renderLogin(); }
+}
+
+/* ---------------- Session, groups, invites ---------------- */
+function onAuth(user) {
+  session.ready = true;
+  const uidNow = user?.uid || null, changed = uidNow !== lastUid;
+  lastUid = uidNow; session.user = user;
+  if (changed) { ui.tab = 'expenses'; ui.search = ui.cat = ui.member = ''; pendingActive = null; }
+  if (!user) {
+    unsubGroups?.(); unsubExp?.(); unsubGroups = unsubExp = null; watchedGid = null;
+    state.groups = []; session.groupsLoaded = false;
+    closeModal(); login.step = 'phone'; login.busy = false;
+    $('#app').dataset.view = ''; render(); return;
+  }
+  if (changed) {
+    session.groupsLoaded = false;
+    unsubGroups?.();
+    unsubGroups = backend.watchGroups(user.uid, applyGroups);
+    if ($('#app').dataset.view === 'login') $('#app').dataset.view = '';
+  }
+  if (!user.name && !$('[data-lock]')) nameModal();
+  render();
+}
+
+function applyGroups(list) {
+  if (!list) { toast('Could not load your groups. Check your internet connection.'); session.groupsLoaded = true; render(); return; }
+  const prev = new Map(state.groups.map(g => [g.id, g]));
+  const me = session.user.uid;
+  state.groups = list.map(g => {
+    const p = prev.get(g.id);
+    return { ...g, expenses: p?.expenses || [], loaded: p?.loaded || false, me: g.members.find(m => m.uid === me)?.id || null };
+  }).sort((a, b) => (a.created || 0) - (b.created || 0));
+  session.groupsLoaded = true;
+  if (pendingActive && state.groups.some(g => g.id === pendingActive)) { state.active = pendingActive; pendingActive = null; }
+  if (!G()) state.active = state.groups[0]?.id || null;
+  save(); watchActive(); render(); handleJoin();
+}
+
+function watchActive() {
+  const gid = G()?.id || null;
+  if (gid === watchedGid) return;
+  unsubExp?.(); unsubExp = null; watchedGid = gid;
+  if (!gid) return;
+  unsubExp = backend.watchExpenses(gid, list => {
+    const cur = state.groups.find(x => x.id === gid);
+    if (!cur) return;
+    if (!list) toast('Could not load expenses. Check your internet connection.'); else cur.expenses = list;
+    cur.loaded = true; render();
+  });
+}
+function activate(id) {
+  if (state.groups.some(g => g.id === id)) { state.active = id; pendingActive = null; ui.tab = 'expenses'; save(); watchActive(); render(); }
+  else pendingActive = id;
+}
+
+const leavePatch = (g, uid) => ({ memberUids: g.memberUids.filter(x => x !== uid), members: g.members.map(m => m.uid === uid ? { ...m, uid: null } : m) });
+const inviteLink = g => (siteUrl || (location.origin + location.pathname.replace(/[^/]*$/, ''))).replace(/\/?$/, '/') + '?join=' + g.id;
+function byLabel(g, e) {
+  if (e.createdBy && e.createdBy === session.user?.uid) return 'you';
+  return g.members.find(m => m.uid && m.uid === e.createdBy)?.name || e.createdByName || 'someone';
+}
+const isRO = e => !!e.createdBy && e.createdBy !== session.user?.uid;
+
+async function handleJoin() {
+  let id = null;
+  try { id = sessionStorage.getItem('hisaab.join'); } catch { /* ignore */ }
+  if (!id || joining || !session.user?.name || !session.groupsLoaded) return;
+  joining = true;
+  try { sessionStorage.removeItem('hisaab.join'); } catch { /* ignore */ }
+  try {
+    if (state.groups.some(g => g.id === id)) { activate(id); toast('You are already in this group'); return; }
+    const g = await backend.getGroup(id);
+    if (!g) { toast('This invite link is not valid any more.'); return; }
+    joinModal(g);
+  } catch (e) { toast('Could not open the invite link. ' + errMsg(e)); }
+  finally { joining = false; }
+}
+function joinModal(g) {
+  const free = g.members.filter(m => !m.uid);
+  const mine = (session.user.name || '').trim().toLowerCase();
+  const match = free.find(m => m.name.trim().toLowerCase() === mine);
+  openModal(`<form data-form="join" data-gid="${esc(g.id)}">
+    <div class="modal-head"><h2>Join “${esc(g.name)}”</h2><button type="button" class="icon-btn" data-act="close" aria-label="Close">✕</button></div>
+    <div class="modal-body">
+      <p class="help">${g.members.length} ${g.members.length === 1 ? 'person is' : 'people are'} in this group. After joining you can add your own expenses and see everyone's balances.</p>
+      <div class="block"><h3>Who are you?</h3><div class="split-list">
+        ${free.map(m => `<label class="split-row check-row"><input type="radio" name="who" value="${esc(m.id)}" ${match?.id === m.id ? 'checked' : ''}>${avatar(m, 'xs')}<span class="nm">${esc(m.name)}</span></label>`).join('')}
+        <label class="split-row check-row"><input type="radio" name="who" value="__new" ${match ? '' : 'checked'}><span class="nm">I'm someone new (${esc(session.user.name)})</span></label>
+      </div></div>
+    </div>
+    <div class="modal-foot"><span class="status"></span><button type="button" class="btn ghost" data-act="close">Not now</button><button class="btn primary">Join group</button></div></form>`);
+}
+async function doJoin(gid, who) {
+  const me = session.user;
+  const g = await backend.getGroup(gid);
+  if (!g) { toast('This group no longer exists.'); return; }
+  let members = g.members;
+  if (who !== '__new' && members.some(m => m.id === who && !m.uid)) members = members.map(m => m.id === who ? { ...m, uid: me.uid } : m);
+  else if (members.some(m => m.id === me.uid)) members = members.map(m => m.id === me.uid ? { ...m, uid: me.uid } : m);
+  else members = [...members, { id: me.uid, name: me.name, upi: '', uid: me.uid }];
+  await backend.updateGroup(gid, { memberUids: [...new Set([...g.memberUids, me.uid])], members });
+  closeModal(); activate(gid); toast(`Welcome to ${g.name}!`);
+}
+
+function nameModal() {
+  openModal(`<form data-form="name">
+    <div class="modal-head"><h2>What should friends call you?</h2></div>
+    <div class="modal-body"><p class="help">This name is shown to people in your groups.</p>
+      <label class="field"><span>Your name</span><input name="name" required maxlength="30" placeholder="e.g. Shahid" autocomplete="given-name" autofocus></label></div>
+    <div class="modal-foot"><span class="status"></span><button class="btn primary">Continue</button></div></form>`, { lock: true });
+  $('#modalRoot [name="name"]')?.focus();
+}
+
+function accountModal() {
+  const u = session.user;
+  openModal(`<div class="modal-head"><h2>Your account</h2><button class="icon-btn" data-act="close" aria-label="Close">✕</button></div>
+    <div class="modal-body">
+      <div class="acct">${avatar({ name: u.name || '?' })}<div><b>${esc(u.name)}</b><small>${esc(u.phone || u.email || 'Demo user')}</small></div></div>
+      <label class="field"><span>Display name</span><input id="nameInput" value="${esc(u.name)}" maxlength="30"></label>
+      <button class="btn ghost sm" data-act="save-name">Save name</button>
+      <p class="hint" style="margin-top:12px">To change how you appear inside a group you already joined, edit your name under <b>People</b>.</p>
+    </div>
+    <div class="modal-foot"><button class="btn ghost danger" data-act="delete-account">Delete account</button><span class="status"></span><button class="btn" data-act="signout">Sign out</button></div>`);
+}
+async function deleteAccount() {
+  const me = session.user.uid;
+  const owned = state.groups.filter(g => g.ownerUid === me);
+  if (owned.length) { toast(`First delete the group${owned.length > 1 ? 's' : ''} you created: ${owned.map(g => g.name).join(', ')}`); return; }
+  try {
+    for (const g of state.groups) await backend.updateGroup(g.id, leavePatch(g, me));
+    await backend.deleteAccount();
+    toast('Your account was deleted');
+  } catch (e) { fail(e); }
+}
+
+async function migrateLegacy() {
+  const me = session.user;
+  if (!legacy.length) return;
+  download(`hisaab-old-backup-${localDate()}.json`, JSON.stringify({ groups: legacy }, null, 2)); // safety copy first
+  toast('Moving your old groups to your account…');
+  try {
+    let last = null;
+    for (const lg of legacy) {
+      const meId = lg.me && lg.members.some(m => m.id === lg.me) ? lg.me : null;
+      const members = lg.members.map(m => ({ id: m.id, name: m.name, upi: m.upi || '', uid: m.id === meId ? me.uid : null }));
+      if (!meId) members.push({ id: me.uid, name: me.name, upi: '', uid: me.uid });
+      const gid = await backend.createGroup({ name: lg.name, currency: lg.currency || 'INR', members });
+      await Promise.all(lg.expenses.map(e => backend.saveExpense(gid, { ...e, createdBy: me.uid, createdByName: me.name })));
+      last = gid;
+    }
+    legacy = []; save(); activate(last); toast('Done! Your old groups are now in your account.');
+  } catch (e) { fail(e); }
+}
+
 /* ---------------- Demo data ---------------- */
-function loadDemo() {
-  const people = ['Aman', 'Riya', 'Kabir', 'Sneha'].map(n => ({ id: uid(), name: n, upi: n.toLowerCase() + '@okaxis' }));
+async function loadDemo() {
+  const me = session.user;
+  const people = [{ id: me.uid, name: me.name.slice(0, 30), upi: '', uid: me.uid },
+    ...['Riya', 'Kabir', 'Sneha'].map(n => ({ id: uid(), name: n, upi: n.toLowerCase() + '@okaxis', uid: null }))];
   const [A, R, K, S] = people.map(p => p.id);
-  const g = { id: uid(), name: 'Goa Trip 🌴', currency: 'INR', members: people, expenses: [], me: A, created: Date.now() };
+  const g = { name: 'Goa Trip 🌴', currency: 'INR', members: people, expenses: [], me: A };
+  const list = [];
   let t = Date.now();
   const add = o => {
     const f = Object.assign(newForm(g), o);
     const sp = computeSplit(f, g), pp = sp.ok && computePayers(f, g, sp.total);
-    if (sp.ok && pp.ok) { const e = buildExpense(f, sp, pp); e.created = t++; g.expenses.push(e); }
+    if (sp.ok && pp.ok) { const e = buildExpense(f, sp, pp); e.created = t++; list.push(e); }
   };
   add({ desc: 'Villa booking (3 nights)', amount: '18000', category: 'stay', payer: A, date: localDate(-6) });
   add({ desc: 'Airport cabs', amount: '2400', category: 'transport', payMode: 'multi', payers: { [R]: '1400', [K]: '1000' }, date: localDate(-6) });
@@ -914,12 +1180,16 @@ function loadDemo() {
   add({ desc: 'Scooter rental', amount: '1800', category: 'transport', payer: S, splitMode: 'adjust', equal: [A, R, K, S], adjust: { [K]: '300' }, date: localDate(-4), notes: 'Kabir took the bigger bike' });
   add({ desc: 'Groceries & snacks', amount: '1350', category: 'groceries', payer: A, splitMode: 'exact', exact: { [A]: '400', [R]: '250', [K]: '450', [S]: '250' }, date: localDate(-3) });
   add({ desc: 'Souvenirs', amount: '2000', category: 'shopping', payer: S, splitMode: 'percent', percent: { [A]: '0', [R]: '50', [K]: '0', [S]: '50' }, date: localDate(-2) });
-  g.expenses.push({ id: uid(), type: 'payment', from: K, to: A, amount: 300000, date: localDate(-1), notes: 'UPI', created: t++ });
-  state.groups.push(g); state.active = g.id; ui.tab = 'expenses';
-  save(); render(); toast('Demo trip loaded. Tap any expense to see how it was split.');
+  list.push({ id: uid(), type: 'payment', from: K, to: A, amount: 300000, date: localDate(-1), notes: 'UPI', created: t++ });
+  try {
+    const id = await backend.createGroup({ name: g.name, currency: g.currency, members: people });
+    await Promise.all(list.map(e => backend.saveExpense(id, { ...e, createdBy: me.uid, createdByName: me.name })));
+    activate(id); toast('Demo trip created. Tap any expense to see how it was split. You can delete the group in Settings.');
+  } catch (e) { fail(e); }
 }
 
 /* ---------------- Events ---------------- */
+let saving = false;
 document.addEventListener('click', ev => {
   if (ev.target.matches('[data-overlay]')) { closeModal(); return; }
   const el = ev.target.closest('[data-act]');
@@ -928,12 +1198,30 @@ document.addEventListener('click', ev => {
   switch (act) {
     case 'home': ev.preventDefault(); ui.tab = 'expenses'; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); break;
     case 'theme': state.theme = { auto: 'light', light: 'dark', dark: 'auto' }[state.theme || 'auto']; save(); applyTheme(); break;
+    case 'reload': location.reload(); break;
     case 'new-group': groupModal(); break;
     case 'demo': loadDemo(); break;
+    case 'migrate': migrateLegacy(); break;
     case 'tab': ui.tab = v; render(); break;
     case 'close': closeModal(); break;
     case 'undo': if (toastUndo) { toastUndo(); toastUndo = null; $('#toast').classList.remove('show'); } break;
     case 'confirm-ok': { const cb = confirmModal.cb; closeModal(); cb && cb(); break; }
+
+    /* --- login and account --- */
+    case 'login-google': loginGoogle(); break;
+    case 'login-back': login.step = 'phone'; login.err = ''; renderLogin(); break;
+    case 'login-resend': sendOtp(login.e164); break;
+    case 'account': accountModal(); break;
+    case 'save-name': {
+      const name = $('#nameInput').value.trim().slice(0, 30);
+      if (!name) { toast('Please enter a name'); break; }
+      backend.saveProfile(session.user.uid, { name }).then(() => { session.user.name = name; render(); toast('Name saved'); }).catch(fail);
+      break;
+    }
+    case 'signout': closeModal(); backend.signOut().catch(fail); break;
+    case 'delete-account':
+      confirmModal('Delete your account?', 'Your login and profile are deleted for good. Expenses you added stay in your groups (under your name) so everyone\'s balances stay correct.', 'Delete account', deleteAccount);
+      break;
 
     case 'add-expense': openExpense(); break;
     case 'add-payment': openExpense(null, { kind: 'payment', from: null, to: null, amount: '', date: localDate(), notes: '' }); break;
@@ -979,36 +1267,32 @@ document.addEventListener('click', ev => {
     case 'share-wa': window.open('https://wa.me/?text=' + encodeURIComponent(summaryText(g)), '_blank', 'noopener'); break;
     case 'copy-summary': copyText(summaryText(g)); break;
 
-    /* --- people --- */
-    case 'set-me': g.me = g.me === el.dataset.id ? null : el.dataset.id; save(); render(); break;
+    /* --- people and invites --- */
+    case 'invite-copy': copyText(inviteLink(g), 'Invite link copied'); break;
+    case 'invite-wa': window.open('https://wa.me/?text=' + encodeURIComponent(`Join "${g.name}" on Hisaab and add your own expenses from your phone:\n${inviteLink(g)}`), '_blank', 'noopener'); break;
+    case 'claim': backend.updateGroup(g.id, { members: g.members.map(m => m.id === el.dataset.id ? { ...m, uid: session.user.uid } : m) }).catch(fail); break;
     case 'del-member': {
       const id = el.dataset.id, n = g.expenses.filter(e => involves(e, id)).length;
-      if (n) { toast(`${mName(g, id)} is part of ${n} entr${n > 1 ? 'ies' : 'y'}. Delete or edit those first.`); break; }
-      g.members = g.members.filter(m => m.id !== id); if (g.me === id) g.me = null;
-      save(); render(); break;
+      if (n) { toast(`${mName(g, id)} is part of ${n} entr${n > 1 ? 'ies' : 'y'}, so they cannot be removed.`); break; }
+      backend.updateGroup(g.id, { members: g.members.filter(m => m.id !== id) }).catch(fail); break;
     }
+    case 'kick': {
+      const m = g.members.find(x => x.id === el.dataset.id);
+      confirmModal(`Remove ${esc(m.name)}?`, `${esc(m.name)} will lose access to this group. Their past expenses stay so balances remain correct.`, 'Remove',
+        () => backend.updateGroup(g.id, leavePatch(g, m.uid)).catch(fail));
+      break;
+    }
+    case 'leave-group':
+      confirmModal('Leave this group?', `You will no longer see <b>${esc(g.name)}</b>. Your past expenses stay so balances remain correct. You can rejoin with an invite link.`, 'Leave group',
+        () => backend.updateGroup(g.id, leavePatch(g, session.user.uid)).then(() => toast('You left the group')).catch(fail));
+      break;
 
     /* --- settings --- */
     case 'export-json': download(`hisaab-${slug(g.name)}.json`, JSON.stringify(g, null, 2)); break;
-    case 'export-all': download(`hisaab-backup-${localDate()}.json`, JSON.stringify({ groups: state.groups }, null, 2)); break;
     case 'export-csv': exportCSV(g); break;
-    case 'import': $('#importFile').click(); break;
-    case 'clear-expenses':
-      confirmModal('Clear all expenses?', `This removes every expense and payment in <b>${esc(g.name)}</b>. People stay.`, 'Clear expenses', () => {
-        const old = g.expenses; g.expenses = []; save(); render(); toast('Expenses cleared', () => { g.expenses = old; save(); render(); });
-      });
-      break;
     case 'delete-group':
-      confirmModal('Delete this group?', `<b>${esc(g.name)}</b> and all its expenses will be deleted.`, 'Delete group', () => {
-        const i = state.groups.indexOf(g); state.groups.splice(i, 1);
-        state.active = state.groups[0]?.id || null; ui.tab = 'expenses'; save(); render();
-        toast('Group deleted', () => { state.groups.splice(i, 0, g); state.active = g.id; save(); render(); });
-      });
-      break;
-    case 'reset-all':
-      confirmModal('Erase everything?', 'All groups and expenses in this browser will be permanently deleted. Download a backup first if you might need it.', 'Erase everything', () => {
-        state = { groups: [], active: null, theme: state.theme }; save(); render();
-      });
+      confirmModal('Delete this group for everyone?', `<b>${esc(g.name)}</b> and all of its expenses will be deleted for <b>every member</b>. This cannot be undone.`, 'Delete group',
+        () => backend.deleteGroup(g.id).then(() => toast('Group deleted')).catch(fail));
       break;
   }
 });
@@ -1021,6 +1305,7 @@ document.addEventListener('input', ev => {
     const list = $('#expList'); if (list) list.innerHTML = expenseListHTML(G());
     return;
   }
+  if (t.closest('[data-form="login-phone"]')) { if (t.name === 'phone') login.phone = t.value; return; }
   if (!form || !t.closest('.modal')) return;
   const f = form;
   if (t.dataset.f) {
@@ -1039,19 +1324,22 @@ document.addEventListener('input', ev => {
 
 document.addEventListener('change', ev => {
   const t = ev.target, g = G();
-  if (t.id === 'groupSelect') { state.active = t.value; ui.tab = 'expenses'; ui.search = ui.cat = ui.member = ''; save(); render(); return; }
-  if (t.id === 'importFile') { if (t.files[0]) importFile(t.files[0]); t.value = ''; return; }
+  if (t.closest('[data-form="login-phone"]') && t.name === 'cc') { login.cc = t.value; return; }
+  if (t.id === 'groupSelect') { state.active = t.value; ui.tab = 'expenses'; ui.search = ui.cat = ui.member = ''; save(); watchActive(); render(); return; }
   if (t.dataset.ui === 'simplify') { ui.simplify = t.checked; render(); return; }
+  if (!g) return;
   if (t.dataset.mname) {
     const name = t.value.trim(), m = g.members.find(x => x.id === t.dataset.mname);
     if (!name) { t.value = m.name; return; }
-    m.name = name; save(); render(); return;
+    backend.updateGroup(g.id, { members: g.members.map(x => x.id === m.id ? { ...x, name } : x) }).catch(fail); return;
   }
-  if (t.dataset.mupi) { g.members.find(x => x.id === t.dataset.mupi).upi = t.value.trim(); save(); toast('UPI ID saved'); return; }
+  if (t.dataset.mupi) {
+    backend.updateGroup(g.id, { members: g.members.map(x => x.id === t.dataset.mupi ? { ...x, upi: t.value.trim() } : x) }).then(() => toast('UPI ID saved')).catch(fail); return;
+  }
   if (t.dataset.gs) {
     const val = t.value.trim();
     if (t.dataset.gs === 'name' && !val) { t.value = g.name; return; }
-    g[t.dataset.gs] = val; save(); render(); toast('Saved');
+    backend.updateGroup(g.id, { [t.dataset.gs]: val }).then(() => toast('Saved')).catch(fail);
   }
 });
 
@@ -1060,35 +1348,63 @@ document.addEventListener('submit', ev => {
   if (!type) return;
   ev.preventDefault();
   const d = new FormData(fm);
+
+  if (type === 'login-phone') {
+    login.cc = String(d.get('cc')); login.phone = String(d.get('phone') || '');
+    let digits = login.phone.replace(/\D/g, '').replace(/^0+/, '');
+    if (login.cc === '+91' && digits.length === 12 && digits.startsWith('91')) digits = digits.slice(2);
+    const ok = login.cc === '+91' ? /^[6-9]\d{9}$/.test(digits) : /^\d{6,14}$/.test(digits);
+    if (!ok) { login.err = login.cc === '+91' ? 'Enter a valid 10-digit Indian mobile number.' : 'Enter a valid mobile number.'; renderLogin(); return; }
+    sendOtp(login.cc + digits);
+  }
+  if (type === 'login-otp') verifyOtp(String(d.get('code') || '').trim());
+
+  if (type === 'name') {
+    const name = String(d.get('name')).trim().slice(0, 30);
+    if (!name) return;
+    backend.saveProfile(session.user.uid, { name }).then(() => { session.user.name = name; closeModal(); render(); handleJoin(); }).catch(fail);
+  }
+  if (type === 'join') doJoin(fm.dataset.gid, String(d.get('who'))).catch(fail);
+
   if (type === 'group') {
-    const names = [...new Set(String(d.get('members') || '').split(/[\n,]/).map(s => s.trim()).filter(Boolean))];
-    const members = names.map(n => ({ id: uid(), name: n.slice(0, 30), upi: '' }));
-    const g = { id: uid(), name: String(d.get('name')).trim() || 'My group', currency: d.get('currency'), members, expenses: [], me: d.get('meFirst') && members[0] ? members[0].id : null, created: Date.now() };
-    state.groups.push(g); state.active = g.id;
-    ui.tab = members.length < 2 ? 'members' : 'expenses';
-    save(); closeModal(); render();
-    toast(members.length < 2 ? 'Group created. Now add the people.' : 'Group created');
+    const me = session.user;
+    const others = [...new Set(String(d.get('members') || '').split(/[\n,]/).map(s => s.trim()).filter(Boolean))]
+      .filter(n => n.toLowerCase() !== (me.name || '').toLowerCase());
+    const members = [{ id: me.uid, name: me.name.slice(0, 30), upi: '', uid: me.uid }, ...others.map(n => ({ id: uid(), name: n.slice(0, 30), upi: '', uid: null }))];
+    backend.createGroup({ name: String(d.get('name')).trim() || 'My group', currency: d.get('currency'), members })
+      .then(id => { ui.tab = members.length < 2 ? 'members' : 'expenses'; activate(id); closeModal(); toast(members.length < 2 ? 'Group created. Now invite your friends.' : 'Group created'); })
+      .catch(fail);
   }
   if (type === 'add-member') {
     const g = G(), name = String(d.get('name')).trim();
     if (!name) return;
     if (g.members.some(m => m.name.toLowerCase() === name.toLowerCase())) { toast(`${name} is already in the group`); return; }
-    g.members.push({ id: uid(), name, upi: String(d.get('upi') || '').trim() });
-    save(); render(); $('[data-form="add-member"] [name="name"]')?.focus();
+    backend.updateGroup(g.id, { members: [...g.members, { id: uid(), name: name.slice(0, 30), upi: String(d.get('upi') || '').trim(), uid: null }] }).catch(fail);
+    fm.reset(); $('[name="name"]', fm)?.focus();
   }
 });
 
 document.addEventListener('keydown', ev => {
   if (!$('#modalRoot').innerHTML) return;
-  if (ev.key === 'Escape') closeModal();
+  if (ev.key === 'Escape' && !$('[data-lock]')) closeModal();
   if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey) && form) saveEntry();
 });
 
-// Keep tabs in sync if the app is open in two browser tabs
-window.addEventListener('storage', e => { if (e.key === STORE_KEY) { state = load(); render(); } });
+window.addEventListener('offline', () => toast('You are offline. Changes will sync when you reconnect.'));
+window.addEventListener('online', () => toast('Back online'));
 
-if (!state.active && state.groups.length) state.active = state.groups[0].id;
+/* ---------------- Start ---------------- */
+try {
+  const j = new URLSearchParams(location.search).get('join');
+  if (j) { sessionStorage.setItem('hisaab.join', j); history.replaceState(null, '', location.pathname); }
+} catch { /* ignore */ }
+
 render();
+(async () => {
+  try { backend = await createBackend(); }
+  catch (e) { console.error(e); session.error = 'We could not connect to the server. Check your internet connection and try again.'; render(); return; }
+  backend.onAuth(onAuth);
+})();
 
 // Offline support + "Install app" (works only when served over http(s), not file://)
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {

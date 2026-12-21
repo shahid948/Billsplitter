@@ -405,3 +405,47 @@ textarea { resize: vertical; min-height: 70px; }
   .t-actions { grid-column: 1 / -1; justify-content: flex-start; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* =========================================================
+   Login, invites, account (added for the shared version)
+   ========================================================= */
+.login { display: grid; place-items: start center; padding: 36px 0 12px; }
+.login-card { width: 100%; max-width: 440px; padding: 28px 24px; text-align: center; }
+.login-card h1 { margin: 14px 0 6px; font-size: 1.9rem; letter-spacing: -.04em; line-height: 1.05; }
+.login-card .field, .login-card form { text-align: left; }
+.lead-sm { color: var(--ink-2); margin: 0 0 18px; }
+.logo.big { width: 56px; height: 56px; border-radius: 16px; font-size: 1.9rem; display: inline-grid; }
+.phone-row { display: grid; grid-template-columns: 128px 1fr; gap: 8px; }
+.phone-row select, .phone-row input { width: 100%; background: var(--surface); border: 1.5px solid var(--line); border-radius: var(--r-sm); padding: 10px 12px; min-height: 48px; outline: none; }
+.phone-row select:focus, .phone-row input:focus { border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
+.otp { font-size: 1.6rem; letter-spacing: .5em; text-align: center; }
+.btn.block { width: 100%; }
+.or { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: .85rem; margin: 16px 0; }
+.or::before, .or::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.g { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: #fff; color: #4285f4; font-weight: 800; font-size: .85rem; border: 1px solid var(--line); }
+.form-err { background: var(--neg-soft); color: var(--neg); border-radius: var(--r-sm); padding: 10px 12px; font-weight: 600; font-size: .92rem; margin: 0 0 14px; text-align: left; }
+.demo-note { background: var(--accent-soft); border-radius: var(--r-sm); padding: 10px 12px; font-size: .9rem; margin: 0 0 14px; text-align: left; }
+#recaptcha { min-height: 0; }
+.grecaptcha-badge { visibility: hidden; }
+.fine a, .foot a { color: inherit; }
+
+.user-btn { background: var(--ink); color: var(--bg); border-color: var(--ink); font-weight: 800; }
+.acct { display: flex; gap: 12px; align-items: center; margin-bottom: 16px; }
+.acct > div { display: flex; flex-direction: column; min-width: 0; }
+.acct small { color: var(--muted); }
+
+.invite { background: var(--surface); }
+.invite-link { background: var(--bg); border: 1.5px dashed var(--line); border-radius: var(--r-sm); padding: 10px 12px; font-size: .78rem; overflow-wrap: anywhere; margin-bottom: 12px; user-select: all; }
+.migrate { margin: 0 0 20px; background: var(--accent-soft); border-color: transparent; }
+fieldset.ro { border: 0; padding: 0; margin: 0; min-width: 0; }
+fieldset.ro:disabled { opacity: .8; }
+fieldset.ro:disabled .chip, fieldset.ro:disabled .seg button, fieldset.ro:disabled .btn { cursor: default; }
+.member .input.bare:disabled { color: var(--ink); opacity: 1; -webkit-text-fill-color: var(--ink); }
+.member .chip { justify-content: center; }
+
+.foot { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; color: var(--muted); font-size: .85rem; padding: 28px 16px 0; }
+.foot a:hover { color: var(--accent); }
+@media (max-width: 560px) {
+  .member { grid-template-columns: auto 1fr auto auto; }
+  .phone-row { grid-template-columns: 112px 1fr; }
+}

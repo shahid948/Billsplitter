@@ -1,7 +1,7 @@
 /* Service worker: makes Hisaab work offline and installable.
    Bump VERSION whenever you change any file, so users get the update. */
-const VERSION = 'hisaab-v3';
-const FILES = ['./', './index.html', './style.css', './app.js', './manifest.webmanifest',
+const VERSION = 'hisaab-v5';
+const FILES = ['./', './index.html', './style.css', './app.js', './backend.js', './firebase-config.js', './privacy.html', './terms.html', './manifest.webmanifest',
   './icons/icon-192.png', './icons/icon-512.png', './icons/maskable-512.png'];
 
 self.addEventListener('install', e => {

@@ -1,0 +1,217 @@
+/* =========================================================
+   Hisaab backend layer.
+   - "firebase" mode: real login + shared cloud database (when firebase-config.js is filled in)
+   - "demo" mode: everything stays on this device, with fake phone login (OTP is always 123456).
+     It follows the same permission rules as firestore.rules, so it is safe to try things out.
+   The rest of the app only talks to the object exported here.
+   ========================================================= */
+import { firebaseConfig } from './firebase-config.js';
+
+const FB_VERSION = '10.12.2';
+const configured = firebaseConfig && firebaseConfig.apiKey && !firebaseConfig.apiKey.startsWith('PASTE_');
+
+/* ---- Firestore cannot store arrays inside arrays, so [[id, cents]] is saved as {id: cents} ---- */
+const clean = o => JSON.parse(JSON.stringify(o));
+const pack = e => {
+  const o = clean(e);
+  delete o.id;
+  if (Array.isArray(o.payers)) o.payers = Object.fromEntries(o.payers);
+  if (Array.isArray(o.shares)) o.shares = Object.fromEntries(o.shares);
+  return o;
+};
+const unpack = (id, d) => ({
+  ...d, id,
+  payers: d.payers ? Object.entries(d.payers) : undefined,
+  shares: d.shares ? Object.entries(d.shares) : undefined,
+});
+const rid = (n = 20) => {
+  const a = new Uint8Array(n); crypto.getRandomValues(a);
+  const abc = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  return [...a].map(x => abc[x % abc.length]).join('');
+};
+const denied = () => Object.assign(new Error('You do not have permission to do that.'), { code: 'permission-denied' });
+
+/* =========================================================
+   DEMO backend (localStorage)
+   ========================================================= */
+function demoBackend() {
+  const KEY = 'hisaab.demo.v1';
+  const read = () => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; } };
+  const db0 = () => { const d = read(); d.users ||= {}; d.groups ||= {}; d.expenses ||= {}; return d; };
+  const write = d => { localStorage.setItem(KEY, JSON.stringify(d)); ping(); };
+  const subs = new Set();
+  const ping = () => subs.forEach(f => f());
+  window.addEventListener('storage', e => { if (e.key === KEY) ping(); });
+  let authCb = null;
+  const uidNow = () => db0().session || null;
+  const userObj = uid => {
+    if (!uid) return null;
+    const u = db0().users[uid] || {};
+    return { uid, name: u.name || '', phone: u.phone || '', email: u.email || '' };
+  };
+  const emit = () => authCb && authCb(userObj(uidNow()));
+  const needAuth = () => { const u = uidNow(); if (!u) throw denied(); return u; };
+  const isMember = (g, u) => g && g.memberUids.includes(u);
+  const watch = (fn) => { subs.add(fn); fn(); return () => subs.delete(fn); };
+
+  return {
+    mode: 'demo',
+    async init() {},
+    onAuth(cb) { authCb = cb; setTimeout(emit, 0); },
+    async startPhone(e164) {
+      return { async confirm(code) {
+        if (code !== '123456') throw Object.assign(new Error('Wrong code'), { code: 'auth/invalid-verification-code' });
+        const uid = 'ph_' + e164.replace(/\D/g, '');
+        const d = db0(); d.users[uid] ||= { phone: e164 }; d.session = uid; write(d); emit();
+      } };
+    },
+    async signInGoogle() {
+      const d = db0(); d.users.g_demo ||= { name: 'Demo Google User', email: 'demo@example.com' }; d.session = 'g_demo'; write(d); emit();
+    },
+    async signOut() { const d = db0(); d.session = null; write(d); emit(); },
+    async saveProfile(uid, p) { const d = db0(); d.users[uid] = { ...d.users[uid], ...p }; write(d); emit(); },
+    async deleteAccount() {
+      const u = needAuth(); const d = db0();
+      if (Object.values(d.groups).some(g => g.ownerUid === u && !g.deleting)) throw Object.assign(new Error('owns-groups'), { code: 'owns-groups' });
+      delete d.users[u]; d.session = null; write(d); emit();
+    },
+    watchGroups(uid, cb) {
+      return watch(() => cb(Object.entries(db0().groups).filter(([, g]) => isMember(g, uid) && !g.deleting).map(([id, g]) => ({ id, ...g }))));
+    },
+    watchExpenses(gid, cb) {
+      return watch(() => { const x = db0().expenses[gid] || {}; cb(Object.entries(x).map(([id, e]) => unpack(id, e))); });
+    },
+    async getGroup(gid) { needAuth(); const g = db0().groups[gid]; return g && !g.deleting ? { id: gid, ...g } : null; },
+    async createGroup(g) {
+      const u = needAuth(); const d = db0(); const id = rid();
+      d.groups[id] = clean({ ...g, ownerUid: u, memberUids: [u], created: Date.now() }); write(d); return id;
+    },
+    async updateGroup(gid, patch) {
+      const u = needAuth(); const d = db0(); const g = d.groups[gid]; if (!g) throw denied();
+      const keys = Object.keys(patch), owner = g.ownerUid === u, member = isMember(g, u);
+      const only = allowed => keys.every(k => allowed.includes(k));
+      let ok = false;
+      if (member && only(['members'])) ok = true;
+      else if (owner && only(['members', 'name', 'currency', 'deleting'])) ok = true;
+      else if (owner && only(['memberUids', 'members']) && patch.memberUids.every(x => g.memberUids.includes(x)) && patch.memberUids.includes(u)) ok = true;
+      else if (member && !owner && only(['memberUids', 'members']) && JSON.stringify(patch.memberUids) === JSON.stringify(g.memberUids.filter(x => x !== u))) ok = true;
+      else if (!member && only(['memberUids', 'members']) && JSON.stringify(patch.memberUids) === JSON.stringify([...g.memberUids, u])) ok = true;
+      if (!ok) throw denied();
+      d.groups[gid] = { ...g, ...clean(patch) }; write(d);
+    },
+    async deleteGroup(gid) {
+      const u = needAuth(); const d = db0(); const g = d.groups[gid];
+      if (!g || g.ownerUid !== u) throw denied();
+      delete d.groups[gid]; delete d.expenses[gid]; write(d);
+    },
+    async saveExpense(gid, e) {
+      const u = needAuth(); const d = db0(); const g = d.groups[gid];
+      if (!isMember(g, u)) throw denied();
+      const old = (d.expenses[gid] || {})[e.id];
+      if (e.createdBy !== u || (old && old.createdBy !== u) || !(Number.isInteger(e.amount) && e.amount > 0)) throw denied();
+      (d.expenses[gid] ||= {})[e.id] = pack(e); write(d);
+    },
+    async deleteExpense(gid, eid) {
+      const u = needAuth(); const d = db0(); const old = (d.expenses[gid] || {})[eid];
+      if (!old || old.createdBy !== u) throw denied();
+      delete d.expenses[gid][eid]; write(d);
+    },
+  };
+}
+
+/* =========================================================
+   FIREBASE backend
+   ========================================================= */
+async function firebaseBackend() {
+  const base = `https://www.gstatic.com/firebasejs/${FB_VERSION}/`;
+  const [{ initializeApp }, A, F] = await Promise.all([
+    import(base + 'firebase-app.js'), import(base + 'firebase-auth.js'), import(base + 'firebase-firestore.js'),
+  ]);
+  const app = initializeApp(firebaseConfig);
+  const auth = A.getAuth(app);
+  auth.useDeviceLanguage();
+  let db;
+  try {
+    db = F.initializeFirestore(app, { localCache: F.persistentLocalCache({ tabManager: F.persistentMultipleTabManager() }) });
+  } catch { db = F.getFirestore(app); }
+  let verifier = null;
+
+  return {
+    mode: 'firebase',
+    async init() { await auth.authStateReady?.(); },
+    onAuth(cb) {
+      A.onAuthStateChanged(auth, async fb => {
+        if (!fb) return cb(null);
+        let name = fb.displayName || '';
+        try { const s = await F.getDoc(F.doc(db, 'users', fb.uid)); if (s.exists() && s.data().name) name = s.data().name; } catch { /* offline */ }
+        cb({ uid: fb.uid, name, phone: fb.phoneNumber || '', email: fb.email || '' });
+      });
+    },
+    async startPhone(e164, containerId) {
+      if (verifier) { try { verifier.clear(); } catch { /* ignore */ } verifier = null; }
+      const el = document.getElementById(containerId);
+      el.innerHTML = '';
+      verifier = new A.RecaptchaVerifier(auth, el, { size: 'invisible' });
+      return A.signInWithPhoneNumber(auth, e164, verifier);
+    },
+    async signInGoogle() {
+      const p = new A.GoogleAuthProvider();
+      try { await A.signInWithPopup(auth, p); }
+      catch (e) {
+        if (['auth/popup-blocked', 'auth/operation-not-supported-in-this-environment'].includes(e.code)) return A.signInWithRedirect(auth, p);
+        throw e;
+      }
+    },
+    async signOut() { await A.signOut(auth); },
+    async saveProfile(uid, p) {
+      const fb = auth.currentUser;
+      await F.setDoc(F.doc(db, 'users', uid), clean({ name: p.name || '', phone: fb?.phoneNumber || '', email: fb?.email || '', updated: Date.now() }), { merge: true });
+    },
+    async deleteAccount() {
+      const fb = auth.currentUser;
+      const owned = await F.getDocs(F.query(F.collection(db, 'groups'), F.where('ownerUid', '==', fb.uid)));
+      if (owned.docs.some(d => !d.data().deleting)) throw Object.assign(new Error('owns-groups'), { code: 'owns-groups' });
+      await F.deleteDoc(F.doc(db, 'users', fb.uid));
+      await A.deleteUser(fb); // may throw auth/requires-recent-login
+    },
+    watchGroups(uid, cb) {
+      const q = F.query(F.collection(db, 'groups'), F.where('memberUids', 'array-contains', uid));
+      return F.onSnapshot(q, s => cb(s.docs.map(d => ({ id: d.id, ...d.data() })).filter(g => !g.deleting)), () => cb(null));
+    },
+    watchExpenses(gid, cb) {
+      return F.onSnapshot(F.collection(db, 'groups', gid, 'expenses'), s => cb(s.docs.map(d => unpack(d.id, d.data()))), () => cb(null));
+    },
+    async getGroup(gid) {
+      const s = await F.getDoc(F.doc(db, 'groups', gid));
+      return s.exists() && !s.data().deleting ? { id: s.id, ...s.data() } : null;
+    },
+    async createGroup(g) {
+      const ref = F.doc(F.collection(db, 'groups'));
+      await F.setDoc(ref, clean({ ...g, ownerUid: auth.currentUser.uid, memberUids: [auth.currentUser.uid], created: Date.now() }));
+      return ref.id;
+    },
+    async updateGroup(gid, patch) { await F.updateDoc(F.doc(db, 'groups', gid), clean(patch)); },
+    async deleteGroup(gid) {
+      const gref = F.doc(db, 'groups', gid);
+      await F.updateDoc(gref, { deleting: true });
+      const snap = await F.getDocs(F.collection(db, 'groups', gid, 'expenses'));
+      for (let i = 0; i < snap.docs.length; i += 400) {
+        const b = F.writeBatch(db);
+        snap.docs.slice(i, i + 400).forEach(d => b.delete(d.ref));
+        await b.commit();
+      }
+      await F.deleteDoc(gref);
+    },
+    async saveExpense(gid, e) { await F.setDoc(F.doc(db, 'groups', gid, 'expenses', e.id), pack(e)); },
+    async deleteExpense(gid, eid) { await F.deleteDoc(F.doc(db, 'groups', gid, 'expenses', eid)); },
+  };
+}
+
+export async function createBackend() {
+  if (configured) {
+    // Never silently fall back to demo mode in production: people would think their data is saved.
+    const b = await firebaseBackend(); await b.init(); return b;
+  }
+  const b = demoBackend(); await b.init(); return b;
+}
+export { rid };
