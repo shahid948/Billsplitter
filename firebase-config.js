@@ -12,4 +12,4 @@ export const firebaseConfig = {
 
 // Your public website address, used when sharing invite links.
 // Leave empty to use whatever address the app is opened from.
-export const siteUrl = "https://billsplitterz.netlify.app";
+export const siteUrl = "https://billsplitter-tau.vercel.app";

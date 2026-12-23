@@ -1,6 +1,6 @@
 {
-  "name": "Hisaab: Bill Splitter",
-  "short_name": "Hisaab",
+  "name": "Bill Splitter",
+  "short_name": "Bill Splitter",
   "description": "Split any bill with friends: equal, exact, percentage, shares, adjustments or itemized receipts. Settle up with the fewest payments.",
   "id": "./",
   "start_url": "./",

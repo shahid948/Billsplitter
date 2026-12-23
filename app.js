@@ -1,6 +1,6 @@
 'use strict';
 /* =========================================================
-   Hisaab: bill splitter
+   Bill Splitter
    - All money is stored as integer paise/cents to avoid
      floating-point errors (₹10.10 => 1010).
    - Groups and expenses live in the cloud (Firebase) so friends can share them.
@@ -254,7 +254,7 @@ function render() {
   renderUserBtn();
   const app = $('#app');
   $('#fab').hidden = true;
-  if (session.error) { app.dataset.view = 'error'; app.innerHTML = emptyHTML('⚠️', 'Could not start Hisaab', esc(session.error), '<button class="btn primary" data-act="reload">Try again</button>'); return; }
+  if (session.error) { app.dataset.view = 'error'; app.innerHTML = emptyHTML('⚠️', 'Could not start Bill Splitter', esc(session.error), '<button class="btn primary" data-act="reload">Try again</button>'); return; }
   if (!session.ready) { app.dataset.view = 'loading'; app.innerHTML = loadingHTML(); return; }
   if (!session.user) { if (app.dataset.view !== 'login') renderLogin(); return; }
   if (!session.groupsLoaded) { app.dataset.view = 'loading'; app.innerHTML = loadingHTML(); return; }
@@ -320,7 +320,7 @@ function welcomeHTML() {
       <button class="btn primary" data-act="migrate">Move my old groups to my account</button></div>` : '';
   return `<section class="welcome">
     <h1>Hi ${first}.<br><em>Let's split something.</em></h1>
-    <p class="lead">Create a group, send the invite link, and everyone adds their own expenses from their own phone. Hisaab keeps the account.</p>
+    <p class="lead">Create a group, send the invite link, and everyone adds their own expenses from their own phone. Bill Splitter keeps the account.</p>
     ${mig}
     <div class="row-btns">
       <button class="btn primary lg" data-act="new-group">Create a group</button>
@@ -481,7 +481,7 @@ function settlePanel(g, b) {
     </div>`;
 }
 function upiLink(g, to, amt) {
-  const p = new URLSearchParams({ pa: to.upi, pn: to.name, am: (amt / 100).toFixed(2), cu: 'INR', tn: `Hisaab: ${g.name}`.slice(0, 50) });
+  const p = new URLSearchParams({ pa: to.upi, pn: to.name, am: (amt / 100).toFixed(2), cu: 'INR', tn: `Bill Splitter: ${g.name}`.slice(0, 50) });
   return 'upi://pay?' + p.toString();
 }
 function summaryText(g) {
@@ -493,7 +493,7 @@ function summaryText(g) {
   g.members.forEach(m => { const n = b[m.id].net; lines.push(`${m.name}: ${n === 0 ? 'settled' : n > 0 ? 'gets back ' + fmt(n) : 'owes ' + fmt(-n)}`); });
   lines.push('', list.length ? '*To settle up*' : '✅ Everyone is settled up!');
   list.forEach(t => { const to = member(g, t.to); lines.push(`• ${mName(g, t.from)} → ${to.name}: ${fmt(t.amount)}${to.upi && g.currency === 'INR' ? ` (UPI: ${to.upi})` : ''}`); });
-  lines.push('', '_Made with Hisaab_');
+  lines.push('', '_Made with Bill Splitter_');
   return lines.join('\n');
 }
 
@@ -969,8 +969,8 @@ function loginHTML() {
       <button type="button" class="link" style="margin-top:12px" data-act="login-resend">Did not get it? Send again</button>
     </form>`;
   return `<section class="login"><div class="card pad login-card">
-      <span class="logo big">₹</span>
-      <h1>Welcome to Hisaab</h1>
+      <img class="logo-img big" src="icons/logo.svg" alt="" width="64" height="64">
+      <h1>Welcome to Bill Splitter</h1>
       <p class="lead-sm">Split bills with friends. Everyone adds their own expenses from their own phone.</p>
       ${demo ? '<p class="demo-note"><b>Demo mode.</b> Data stays on this device. Type any number, the OTP is always <b class="mono">123456</b>.</p>' : ''}
       ${login.err ? `<p class="form-err" role="alert">${esc(login.err)}</p>` : ''}
@@ -1269,7 +1269,7 @@ document.addEventListener('click', ev => {
 
     /* --- people and invites --- */
     case 'invite-copy': copyText(inviteLink(g), 'Invite link copied'); break;
-    case 'invite-wa': window.open('https://wa.me/?text=' + encodeURIComponent(`Join "${g.name}" on Hisaab and add your own expenses from your phone:\n${inviteLink(g)}`), '_blank', 'noopener'); break;
+    case 'invite-wa': window.open('https://wa.me/?text=' + encodeURIComponent(`Join "${g.name}" on Bill Splitter and add your own expenses from your phone:\n${inviteLink(g)}`), '_blank', 'noopener'); break;
     case 'claim': backend.updateGroup(g.id, { members: g.members.map(m => m.id === el.dataset.id ? { ...m, uid: session.user.uid } : m) }).catch(fail); break;
     case 'del-member': {
       const id = el.dataset.id, n = g.expenses.filter(e => involves(e, id)).length;

@@ -449,3 +449,8 @@ fieldset.ro:disabled .chip, fieldset.ro:disabled .seg button, fieldset.ro:disabl
   .member { grid-template-columns: auto 1fr auto auto; }
   .phone-row { grid-template-columns: 112px 1fr; }
 }
+
+/* New logo (image instead of the old rupee tile) */
+.logo-img { width: 34px; height: 34px; border-radius: 10px; flex: none; box-shadow: 0 6px 14px -8px rgba(15,118,110,.7); }
+.logo-img.big { width: 64px; height: 64px; border-radius: 18px; display: inline-block; }
+.brand { white-space: nowrap; }
