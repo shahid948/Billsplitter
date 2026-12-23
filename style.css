@@ -454,3 +454,16 @@ fieldset.ro:disabled .chip, fieldset.ro:disabled .seg button, fieldset.ro:disabl
 .logo-img { width: 34px; height: 34px; border-radius: 10px; flex: none; box-shadow: 0 6px 14px -8px rgba(15,118,110,.7); }
 .logo-img.big { width: 64px; height: 64px; border-radius: 18px; display: inline-block; }
 .brand { white-space: nowrap; }
+
+/* Create-or-join screen and group code */
+.choose { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 8px; }
+.choice { text-align: center; display: flex; flex-direction: column; gap: 8px; padding: 22px 18px; }
+.choice .fi { font-size: 2rem; }
+.choice h3 { margin: 0; font-size: 1.25rem; letter-spacing: -.02em; }
+.choice p { margin: 0 0 6px; color: var(--muted); font-size: .94rem; }
+.choice .btn { margin-top: auto; }
+.code-input { text-align: center; font-size: 1.35rem; letter-spacing: .18em; text-transform: uppercase; min-height: 52px; }
+.choice .form-err { margin: 0; }
+.modal .choose { grid-template-columns: 1fr; margin-top: 0; }
+.code-box { background: var(--bg); border: 2px dashed var(--accent); border-radius: var(--r-sm); text-align: center; font-size: 2rem; font-weight: 700; letter-spacing: .12em; padding: 14px 8px; margin-bottom: 12px; user-select: all; }
+@media (max-width: 720px) { .choose { grid-template-columns: 1fr; } }

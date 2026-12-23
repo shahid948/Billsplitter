@@ -14,10 +14,20 @@ service cloud.firestore {
       allow delete: if signedIn() && request.auth.uid == uid;
     }
 
+    // ---- Join codes: code -> group. Anyone signed in can look ONE code up (get), nobody can list them ----
+    match /codes/{code} {
+      allow get: if signedIn();
+      allow create: if signedIn() && code.matches('[A-Z2-9]{8}')
+        && request.resource.data.ownerUid == request.auth.uid
+        && getAfter(/databases/$(database)/documents/groups/$(request.resource.data.gid)).data.ownerUid == request.auth.uid
+        && getAfter(/databases/$(database)/documents/groups/$(request.resource.data.gid)).data.code == code;
+      allow delete: if signedIn() && resource.data.ownerUid == request.auth.uid;
+    }
+
     // ---- Groups ----
     match /groups/{gid} {
-      // A group's id is a long random string and works like a private invite link,
-      // so anyone holding the link can open it to join. Listing groups is members only.
+      // A group's id is a long random string. People find it through its join code (see /codes).
+      // Listing groups is members only.
       allow get: if signedIn();
       allow list: if signedIn() && request.auth.uid in resource.data.memberUids;
 
@@ -32,7 +42,7 @@ service cloud.firestore {
         (request.auth.uid in resource.data.memberUids && changed().hasOnly(['members'])
            && request.resource.data.members.size() <= 50)
         // 2. Owner can rename the group, change currency, or mark it for deletion
-        || (resource.data.ownerUid == request.auth.uid && changed().hasOnly(['members', 'name', 'currency', 'deleting']))
+        || (resource.data.ownerUid == request.auth.uid && changed().hasOnly(['members', 'name', 'currency', 'deleting', 'code']))
         // 3. Owner can remove a person from the group
         || (resource.data.ownerUid == request.auth.uid && changed().hasOnly(['memberUids', 'members'])
            && request.resource.data.memberUids.hasOnly(resource.data.memberUids)

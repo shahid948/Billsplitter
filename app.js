@@ -7,7 +7,7 @@
      Without firebase-config.js filled in, a local demo mode is used instead.
    ========================================================= */
 
-import { createBackend } from './backend.js';
+import { createBackend, normCode, showCode } from './backend.js';
 import { siteUrl } from './firebase-config.js';
 
 const STORE_KEY = 'hisaab.v1'; // now only holds theme, last group, and groups from the old offline version
@@ -303,30 +303,31 @@ function applyTheme() {
   btn.title = `Theme: ${t} (click to change)`;
 }
 
+function choiceHTML() {
+  return `<div class="choose">
+    <div class="card pad choice">
+      <span class="fi">➕</span><h3>Create a group</h3>
+      <p>Start a group for a trip, flat or dinner. You get a code to share with friends.</p>
+      <button class="btn primary lg block" data-act="new-group">Create group</button>
+    </div>
+    <form class="card pad choice" data-form="join-code" novalidate>
+      <span class="fi">🔑</span><h3>Join a group</h3>
+      <p>Got a code from a friend? Enter it here.</p>
+      <input class="input code-input mono" name="code" placeholder="XXXX-XXXX" maxlength="9" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Group code">
+      <p class="form-err" role="alert" hidden></p>
+      <button class="btn ghost lg block">Join group</button>
+    </form>
+  </div>`;
+}
 function welcomeHTML() {
-  const feats = [
-    ['📱', 'Everyone adds their own', 'Friends join with a link and add expenses from their own phone'],
-    ['🔒', 'Only you can delete yours', 'Nobody can edit or remove an expense someone else added'],
-    ['⚖️', 'Six ways to split', 'Equal, exact, percentage, shares, adjustments or item by item'],
-    ['🧾', 'Itemized receipts', 'Tax, GST, service charge, tip and discounts shared fairly'],
-    ['🔁', 'Fewest payments', 'Simplifies a web of debts into the minimum transfers'],
-    ['📲', 'UPI and WhatsApp', 'Pay with one tap and share the summary with the group'],
-    ['💱', 'Any currency', 'Pick the group currency and convert foreign bills'],
-    ['📊', 'Insights and export', 'Spending by category and person, CSV for Excel'],
-  ];
   const first = esc((session.user.name || '').split(' ')[0]);
   const mig = legacy.length ? `<div class="card pad migrate"><b>You have ${legacy.length} group${legacy.length > 1 ? 's' : ''} saved on this device from the old version.</b>
-      <p class="hint" style="margin:4px 0 12px">Move ${legacy.length > 1 ? 'them' : 'it'} into your account so you can invite friends. A backup file downloads first.</p>
+      <p class="hint" style="margin:4px 0 12px">Move ${legacy.length > 1 ? 'them' : 'it'} into your account so you can share ${legacy.length > 1 ? 'them' : 'it'} with a code. A backup file downloads first.</p>
       <button class="btn primary" data-act="migrate">Move my old groups to my account</button></div>` : '';
   return `<section class="welcome">
-    <h1>Hi ${first}.<br><em>Let's split something.</em></h1>
-    <p class="lead">Create a group, send the invite link, and everyone adds their own expenses from their own phone. Bill Splitter keeps the account.</p>
+    <h1>Hi ${first}.<br><em>What would you like to do?</em></h1>
     ${mig}
-    <div class="row-btns">
-      <button class="btn primary lg" data-act="new-group">Create a group</button>
-      <button class="btn ghost lg" data-act="demo">Try a demo trip</button>
-    </div>
-    <ul class="feature-grid">${feats.map(([i, t, d]) => `<li><span class="fi">${i}</span><b>${t}</b><span>${d}</span></li>`).join('')}</ul>
+    ${choiceHTML()}
   </section>`;
 }
 
@@ -554,10 +555,15 @@ function membersPanel(g) {
       ${tag}${act}</div>`;
   }).join('');
   return `<div class="card pad invite">
-      <h3 class="section-title" style="margin:0 0 6px">Invite friends</h3>
-      <p class="hint" style="margin:0 0 10px">Anyone with this link can join <b>${esc(g.name)}</b>, see all expenses and add their own. Share it only with people you trust.</p>
-      <div class="invite-link mono">${esc(inviteLink(g))}</div>
-      <div class="btn-stack"><button class="btn primary" data-act="invite-wa">Share on WhatsApp</button><button class="btn ghost" data-act="invite-copy">📋 Copy link</button></div>
+      <h3 class="section-title" style="margin:0 0 6px">Group code</h3>
+      <p class="hint" style="margin:0 0 10px">Friends open the app, log in, tap <b>Join a group</b> and enter this code. They can then see all expenses and add their own. Share it only with people you trust.</p>
+      ${g.code ? `<div class="code-box mono">${esc(showCode(g.code))}</div>` : '<p class="hint">This group has no code yet.</p>'}
+      <div class="btn-stack">
+        <button class="btn primary" data-act="invite-wa">Share on WhatsApp</button>
+        <button class="btn ghost" data-act="code-copy">📋 Copy code</button>
+        <button class="btn ghost" data-act="invite-copy">🔗 Copy link</button>
+        ${owner ? `<button class="btn ghost" data-act="regen-code">🔄 ${g.code ? 'New code' : 'Create code'}</button>` : ''}
+      </div>
     </div>
     <h3 class="section-title">People in this group</h3>
     <form class="card add-member" data-form="add-member">
@@ -1060,7 +1066,7 @@ function activate(id) {
 }
 
 const leavePatch = (g, uid) => ({ memberUids: g.memberUids.filter(x => x !== uid), members: g.members.map(m => m.uid === uid ? { ...m, uid: null } : m) });
-const inviteLink = g => (siteUrl || (location.origin + location.pathname.replace(/[^/]*$/, ''))).replace(/\/?$/, '/') + '?join=' + g.id;
+const inviteLink = g => (siteUrl || (location.origin + location.pathname.replace(/[^/]*$/, ''))).replace(/\/?$/, '/') + '?join=' + (g.code || g.id);
 function byLabel(g, e) {
   if (e.createdBy && e.createdBy === session.user?.uid) return 'you';
   return g.members.find(m => m.uid && m.uid === e.createdBy)?.name || e.createdByName || 'someone';
@@ -1074,13 +1080,23 @@ async function handleJoin() {
   joining = true;
   try { sessionStorage.removeItem('hisaab.join'); } catch { /* ignore */ }
   try {
-    if (state.groups.some(g => g.id === id)) { activate(id); toast('You are already in this group'); return; }
-    const g = await backend.getGroup(id);
-    if (!g) { toast('This invite link is not valid any more.'); return; }
-    joinModal(g);
-  } catch (e) { toast('Could not open the invite link. ' + errMsg(e)); }
+    const err = await openJoin(id);
+    if (err) toast(err);
+  } catch (e) { toast('Could not open the invite. ' + errMsg(e)); }
   finally { joining = false; }
 }
+/* Works with a join code (XXXX-XXXX) or an old-style group id. Returns an error message, or '' when the join screen opened. */
+async function openJoin(raw) {
+  const v = String(raw || '').trim(), code = normCode(v);
+  const gid = code.length === 8 ? await backend.findGroupByCode(code) : v;
+  const notFound = 'No group found with that code. Check it and try again.';
+  if (!gid) return notFound;
+  if (state.groups.some(g => g.id === gid)) { closeModal(); activate(gid); toast('You are already in this group'); return ''; }
+  const g = await backend.getGroup(gid);
+  if (!g) return notFound;
+  joinModal(g); return '';
+}
+
 function joinModal(g) {
   const free = g.members.filter(m => !m.uid);
   const mine = (session.user.name || '').trim().toLowerCase();
@@ -1158,36 +1174,6 @@ async function migrateLegacy() {
   } catch (e) { fail(e); }
 }
 
-/* ---------------- Demo data ---------------- */
-async function loadDemo() {
-  const me = session.user;
-  const people = [{ id: me.uid, name: me.name.slice(0, 30), upi: '', uid: me.uid },
-    ...['Riya', 'Kabir', 'Sneha'].map(n => ({ id: uid(), name: n, upi: n.toLowerCase() + '@okaxis', uid: null }))];
-  const [A, R, K, S] = people.map(p => p.id);
-  const g = { name: 'Goa Trip 🌴', currency: 'INR', members: people, expenses: [], me: A };
-  const list = [];
-  let t = Date.now();
-  const add = o => {
-    const f = Object.assign(newForm(g), o);
-    const sp = computeSplit(f, g), pp = sp.ok && computePayers(f, g, sp.total);
-    if (sp.ok && pp.ok) { const e = buildExpense(f, sp, pp); e.created = t++; list.push(e); }
-  };
-  add({ desc: 'Villa booking (3 nights)', amount: '18000', category: 'stay', payer: A, date: localDate(-6) });
-  add({ desc: 'Airport cabs', amount: '2400', category: 'transport', payMode: 'multi', payers: { [R]: '1400', [K]: '1000' }, date: localDate(-6) });
-  add({ desc: 'Dinner at the beach shack', category: 'food', payer: K, splitMode: 'itemized', date: localDate(-5), tax: '5', service: '10', tip: '200',
-    items: [{ name: 'Fish thali ×2', price: '1300', who: [A, K] }, { name: 'Veg platter', price: '480', who: [R, S] }, { name: 'Mocktails', price: '720', who: [A, R, K, S] }, { name: 'Dessert', price: '350', who: [S] }] });
-  add({ desc: 'Scuba diving', amount: '10500', category: 'fun', payer: R, splitMode: 'shares', shares: { [A]: '1', [R]: '1', [K]: '0', [S]: '1' }, date: localDate(-4), notes: 'Kabir skipped, he was seasick' });
-  add({ desc: 'Scooter rental', amount: '1800', category: 'transport', payer: S, splitMode: 'adjust', equal: [A, R, K, S], adjust: { [K]: '300' }, date: localDate(-4), notes: 'Kabir took the bigger bike' });
-  add({ desc: 'Groceries & snacks', amount: '1350', category: 'groceries', payer: A, splitMode: 'exact', exact: { [A]: '400', [R]: '250', [K]: '450', [S]: '250' }, date: localDate(-3) });
-  add({ desc: 'Souvenirs', amount: '2000', category: 'shopping', payer: S, splitMode: 'percent', percent: { [A]: '0', [R]: '50', [K]: '0', [S]: '50' }, date: localDate(-2) });
-  list.push({ id: uid(), type: 'payment', from: K, to: A, amount: 300000, date: localDate(-1), notes: 'UPI', created: t++ });
-  try {
-    const id = await backend.createGroup({ name: g.name, currency: g.currency, members: people });
-    await Promise.all(list.map(e => backend.saveExpense(id, { ...e, createdBy: me.uid, createdByName: me.name })));
-    activate(id); toast('Demo trip created. Tap any expense to see how it was split. You can delete the group in Settings.');
-  } catch (e) { fail(e); }
-}
-
 /* ---------------- Events ---------------- */
 let saving = false;
 document.addEventListener('click', ev => {
@@ -1200,7 +1186,9 @@ document.addEventListener('click', ev => {
     case 'theme': state.theme = { auto: 'light', light: 'dark', dark: 'auto' }[state.theme || 'auto']; save(); applyTheme(); break;
     case 'reload': location.reload(); break;
     case 'new-group': groupModal(); break;
-    case 'demo': loadDemo(); break;
+    case 'add-group':
+      openModal(`<div class="modal-head"><h2>Create or join a group</h2><button class="icon-btn" data-act="close" aria-label="Close">✕</button></div><div class="modal-body">${choiceHTML()}</div><div class="modal-foot"><span class="status"></span></div>`);
+      break;
     case 'migrate': migrateLegacy(); break;
     case 'tab': ui.tab = v; render(); break;
     case 'close': closeModal(); break;
@@ -1269,7 +1257,12 @@ document.addEventListener('click', ev => {
 
     /* --- people and invites --- */
     case 'invite-copy': copyText(inviteLink(g), 'Invite link copied'); break;
-    case 'invite-wa': window.open('https://wa.me/?text=' + encodeURIComponent(`Join "${g.name}" on Bill Splitter and add your own expenses from your phone:\n${inviteLink(g)}`), '_blank', 'noopener'); break;
+    case 'code-copy': copyText(showCode(g.code), 'Code copied'); break;
+    case 'regen-code':
+      confirmModal(g.code ? 'Create a new code?' : 'Create a code?', g.code ? 'The old code stops working straight away. People already in the group stay in.' : 'Friends can then join with it.', 'Create code',
+        () => backend.regenCode(g.id, g.code).then(() => toast('New code created')).catch(fail));
+      break;
+    case 'invite-wa': window.open('https://wa.me/?text=' + encodeURIComponent(`Join "${g.name}" on Bill Splitter and add your own expenses from your phone.\n\nGroup code: ${showCode(g.code)}\n\nOpen ${inviteLink(g)}, log in and tap "Join a group".`), '_blank', 'noopener'); break;
     case 'claim': backend.updateGroup(g.id, { members: g.members.map(m => m.id === el.dataset.id ? { ...m, uid: session.user.uid } : m) }).catch(fail); break;
     case 'del-member': {
       const id = el.dataset.id, n = g.expenses.filter(e => involves(e, id)).length;
@@ -1306,6 +1299,7 @@ document.addEventListener('input', ev => {
     return;
   }
   if (t.closest('[data-form="login-phone"]')) { if (t.name === 'phone') login.phone = t.value; return; }
+  if (t.name === 'code' && t.closest('[data-form="join-code"]')) { t.value = showCode(normCode(t.value).slice(0, 8)); t.closest('form').querySelector('.form-err').hidden = true; return; }
   if (!form || !t.closest('.modal')) return;
   const f = form;
   if (t.dataset.f) {
@@ -1365,6 +1359,13 @@ document.addEventListener('submit', ev => {
     backend.saveProfile(session.user.uid, { name }).then(() => { session.user.name = name; closeModal(); render(); handleJoin(); }).catch(fail);
   }
   if (type === 'join') doJoin(fm.dataset.gid, String(d.get('who'))).catch(fail);
+  if (type === 'join-code') {
+    const err = $('.form-err', fm), btn = $('button:last-of-type', fm);
+    const show = m => { err.textContent = m; err.hidden = !m; };
+    if (normCode(d.get('code')).length !== 8) { show('Enter the 8-character code, like K7QM-4XPD.'); return; }
+    btn.disabled = true; show('');
+    openJoin(String(d.get('code'))).then(m => { if (m) show(m); }).catch(e => show(errMsg(e))).finally(() => { btn.disabled = false; });
+  }
 
   if (type === 'group') {
     const me = session.user;
@@ -1372,7 +1373,7 @@ document.addEventListener('submit', ev => {
       .filter(n => n.toLowerCase() !== (me.name || '').toLowerCase());
     const members = [{ id: me.uid, name: me.name.slice(0, 30), upi: '', uid: me.uid }, ...others.map(n => ({ id: uid(), name: n.slice(0, 30), upi: '', uid: null }))];
     backend.createGroup({ name: String(d.get('name')).trim() || 'My group', currency: d.get('currency'), members })
-      .then(id => { ui.tab = members.length < 2 ? 'members' : 'expenses'; activate(id); closeModal(); toast(members.length < 2 ? 'Group created. Now invite your friends.' : 'Group created'); })
+      .then(id => { activate(id); ui.tab = 'members'; render(); closeModal(); toast('Group created. Share the code with your friends.'); })
       .catch(fail);
   }
   if (type === 'add-member') {

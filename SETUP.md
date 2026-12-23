@@ -38,8 +38,8 @@ git push
 Netlify updates in about 30 seconds. On a phone, refresh twice.
 
 ## 6. Test with two phones
-1. Phone A: log in, create a group, **People → Share on WhatsApp**.
-2. Phone B: open the link, log in, choose your name, join.
+1. Phone A: log in, **Create group**, then on the People tab copy the code.
+2. Phone B: log in, tap **Join a group**, type the code, choose your name, join.
 3. Add an expense on each phone. Both should see both. Try deleting the other person's expense: it must not be possible.
 
 ## Real SMS costs money
@@ -58,7 +58,7 @@ Netlify updates in about 30 seconds. On a phone, refresh twice.
 | Leave the group | yes | no (delete it instead) |
 
 ## Good to know
-- **Invite link = key.** Anyone with a group's link can join it. To stop a link being used, the creator can remove the person afterwards. Do not post links publicly.
+- **Group code = key.** Anyone who has a group's 8-character code (like K7QM-4XPD) can join it. If a code leaks, the creator taps **People → New code** and the old code stops working. People already in the group stay in.
 - **Old offline groups**: when someone who used the old version logs in, the welcome page offers "Move my old groups to my account" (a backup file downloads first).
 - **Account deletion** is built in (tap your initial at the top). Google Play requires this.
 - **Updating later:** edit files, bump `VERSION` in `sw.js` (for example `hisaab-v5`), then `git push`.

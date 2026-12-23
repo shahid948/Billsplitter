@@ -29,6 +29,11 @@ const rid = (n = 20) => {
   const abc = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   return [...a].map(x => abc[x % abc.length]).join('');
 };
+/* Join codes: 8 letters/digits (no 0/O/1/I/L), shown as XXXX-XXXX */
+const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const newCode = () => { const a = new Uint8Array(8); crypto.getRandomValues(a); return [...a].map(x => CODE_CHARS[x % CODE_CHARS.length]).join(''); };
+export const normCode = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+export const showCode = c => c && c.length === 8 ? c.slice(0, 4) + '-' + c.slice(4) : (c || '');
 const denied = () => Object.assign(new Error('You do not have permission to do that.'), { code: 'permission-denied' });
 
 /* =========================================================
@@ -37,7 +42,7 @@ const denied = () => Object.assign(new Error('You do not have permission to do t
 function demoBackend() {
   const KEY = 'hisaab.demo.v1';
   const read = () => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; } };
-  const db0 = () => { const d = read(); d.users ||= {}; d.groups ||= {}; d.expenses ||= {}; return d; };
+  const db0 = () => { const d = read(); d.users ||= {}; d.groups ||= {}; d.expenses ||= {}; d.codes ||= {}; return d; };
   const write = d => { localStorage.setItem(KEY, JSON.stringify(d)); ping(); };
   const subs = new Set();
   const ping = () => subs.forEach(f => f());
@@ -84,7 +89,15 @@ function demoBackend() {
     async getGroup(gid) { needAuth(); const g = db0().groups[gid]; return g && !g.deleting ? { id: gid, ...g } : null; },
     async createGroup(g) {
       const u = needAuth(); const d = db0(); const id = rid();
-      d.groups[id] = clean({ ...g, ownerUid: u, memberUids: [u], created: Date.now() }); write(d); return id;
+      let code = newCode(); while (d.codes[code]) code = newCode();
+      d.groups[id] = clean({ ...g, code, ownerUid: u, memberUids: [u], created: Date.now() }); d.codes[code] = { gid: id, ownerUid: u }; write(d); return id;
+    },
+    async findGroupByCode(code) { needAuth(); return (db0().codes[code] || {}).gid || null; },
+    async regenCode(gid) {
+      const u = needAuth(); const d = db0(); const g = d.groups[gid];
+      if (!g || g.ownerUid !== u) throw denied();
+      let code = newCode(); while (d.codes[code]) code = newCode();
+      delete d.codes[g.code]; d.codes[code] = { gid, ownerUid: u }; g.code = code; write(d); return code;
     },
     async updateGroup(gid, patch) {
       const u = needAuth(); const d = db0(); const g = d.groups[gid]; if (!g) throw denied();
@@ -92,7 +105,7 @@ function demoBackend() {
       const only = allowed => keys.every(k => allowed.includes(k));
       let ok = false;
       if (member && only(['members'])) ok = true;
-      else if (owner && only(['members', 'name', 'currency', 'deleting'])) ok = true;
+      else if (owner && only(['members', 'name', 'currency', 'deleting', 'code'])) ok = true;
       else if (owner && only(['memberUids', 'members']) && patch.memberUids.every(x => g.memberUids.includes(x)) && patch.memberUids.includes(u)) ok = true;
       else if (member && !owner && only(['memberUids', 'members']) && JSON.stringify(patch.memberUids) === JSON.stringify(g.memberUids.filter(x => x !== u))) ok = true;
       else if (!member && only(['memberUids', 'members']) && JSON.stringify(patch.memberUids) === JSON.stringify([...g.memberUids, u])) ok = true;
@@ -102,7 +115,7 @@ function demoBackend() {
     async deleteGroup(gid) {
       const u = needAuth(); const d = db0(); const g = d.groups[gid];
       if (!g || g.ownerUid !== u) throw denied();
-      delete d.groups[gid]; delete d.expenses[gid]; write(d);
+      delete d.codes[g.code]; delete d.groups[gid]; delete d.expenses[gid]; write(d);
     },
     async saveExpense(gid, e) {
       const u = needAuth(); const d = db0(); const g = d.groups[gid];
@@ -186,9 +199,30 @@ async function firebaseBackend() {
       return s.exists() && !s.data().deleting ? { id: s.id, ...s.data() } : null;
     },
     async createGroup(g) {
-      const ref = F.doc(F.collection(db, 'groups'));
-      await F.setDoc(ref, clean({ ...g, ownerUid: auth.currentUser.uid, memberUids: [auth.currentUser.uid], created: Date.now() }));
-      return ref.id;
+      const uid = auth.currentUser.uid;
+      for (let i = 0; ; i++) {
+        const code = newCode(), ref = F.doc(F.collection(db, 'groups'));
+        const b = F.writeBatch(db);
+        b.set(ref, clean({ ...g, code, ownerUid: uid, memberUids: [uid], created: Date.now() }));
+        b.set(F.doc(db, 'codes', code), { gid: ref.id, ownerUid: uid });
+        try { await b.commit(); return ref.id; }
+        catch (e) { if (i >= 5 || e.code !== 'permission-denied') throw e; } // code already taken: try another
+      }
+    },
+    async findGroupByCode(code) {
+      const s = await F.getDoc(F.doc(db, 'codes', code));
+      return s.exists() ? s.data().gid : null;
+    },
+    async regenCode(gid, oldCode) {
+      const uid = auth.currentUser.uid;
+      for (let i = 0; ; i++) {
+        const code = newCode(), b = F.writeBatch(db);
+        if (oldCode) b.delete(F.doc(db, 'codes', oldCode));
+        b.set(F.doc(db, 'codes', code), { gid, ownerUid: uid });
+        b.update(F.doc(db, 'groups', gid), { code });
+        try { await b.commit(); return code; }
+        catch (e) { if (i >= 5 || e.code !== 'permission-denied') throw e; }
+      }
     },
     async updateGroup(gid, patch) { await F.updateDoc(F.doc(db, 'groups', gid), clean(patch)); },
     async deleteGroup(gid) {
@@ -200,7 +234,11 @@ async function firebaseBackend() {
         snap.docs.slice(i, i + 400).forEach(d => b.delete(d.ref));
         await b.commit();
       }
-      await F.deleteDoc(gref);
+      const code = (await F.getDoc(gref)).data()?.code;
+      const last = F.writeBatch(db);
+      if (code) last.delete(F.doc(db, 'codes', code));
+      last.delete(gref);
+      await last.commit();
     },
     async saveExpense(gid, e) { await F.setDoc(F.doc(db, 'groups', gid, 'expenses', e.id), pack(e)); },
     async deleteExpense(gid, eid) { await F.deleteDoc(F.doc(db, 'groups', gid, 'expenses', eid)); },
