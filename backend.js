@@ -145,8 +145,9 @@ async function firebaseBackend() {
   auth.useDeviceLanguage();
   let db;
   try {
-    db = F.initializeFirestore(app, { localCache: F.persistentLocalCache({ tabManager: F.persistentMultipleTabManager() }) });
-  } catch { db = F.getFirestore(app); }
+    const dbId = firebaseConfig.databaseId || '(default)'; // set databaseId in firebase-config.js if your Firestore database is not named "(default)"
+    db = F.initializeFirestore(app, { localCache: F.persistentLocalCache({ tabManager: F.persistentMultipleTabManager() }) }, dbId);
+  } catch { db = F.getFirestore(app, firebaseConfig.databaseId || '(default)'); }
   let verifier = null;
 
   return {

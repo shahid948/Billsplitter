@@ -5,6 +5,7 @@ export const firebaseConfig = {
   apiKey: "AIzaSyBGgnQCtnmUYzFHETHvFRQWYotiMwJZOJM",
   authDomain: "bill-spitter-cf2db.firebaseapp.com",
   projectId: "bill-spitter-cf2db",
+  databaseId: "default",
   storageBucket: "bill-spitter-cf2db.firebasestorage.app",
   messagingSenderId: "95598251503",
   appId: "1:95598251503:web:21141bbb5eecb8b0d03a1a"

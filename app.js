@@ -946,7 +946,7 @@ function errMsg(e) {
     'auth/captcha-check-failed': 'Verification failed. Refresh the page and try again.',
     'auth/quota-exceeded': 'Today\'s SMS limit is reached. Please use Google sign-in.',
     'auth/requires-recent-login': 'For security, sign out, sign in again, then retry.',
-    'unavailable': 'No internet connection. Try again when you are online.',
+    'unavailable': 'Could not reach the server. Check your internet, and that the Firestore database is set up (see SETUP.md).',
   }[e?.code || ''];
   return m !== undefined ? m : (e?.message || 'Something went wrong. Please try again.');
 }
