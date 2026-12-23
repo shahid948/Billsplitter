@@ -359,7 +359,7 @@ function emptyHTML(icon, title, text, action = '') {
 
 /* ----- Expenses tab ----- */
 function expensesPanel(g) {
-  if (g.members.length < 2) return emptyHTML('👥', 'Invite your friends', 'A group needs at least two people. Send an invite link, or add their names yourself.', '<button class="btn primary" data-act="tab" data-v="members">Invite or add people</button>');
+  if (g.members.length < 2) return emptyHTML('👥', 'Invite your friends', 'A group needs at least two people. Share your group code so friends can join.', '<button class="btn primary" data-act="tab" data-v="members">Share group code</button>');
   return `<div class="toolbar">
       <input class="input search" type="search" placeholder="Search expenses, people, notes…" data-ui="search" value="${esc(ui.search)}" aria-label="Search">
       <select class="input" data-ui="cat" aria-label="Filter by category"><option value="">All categories</option>${CATS.map(([id, l, i]) => `<option value="${id}" ${ui.cat === id ? 'selected' : ''}>${i} ${l}</option>`).join('')}</select>
@@ -566,12 +566,7 @@ function membersPanel(g) {
       </div>
     </div>
     <h3 class="section-title">People in this group</h3>
-    <form class="card add-member" data-form="add-member">
-      <input class="input" name="name" placeholder="Add a name, e.g. Riya (not on the app yet)" maxlength="30" required aria-label="Name">
-      <input class="input" name="upi" placeholder="UPI ID (optional)" aria-label="UPI ID">
-      <button class="btn primary">Add</button>
-    </form>
-    <p class="hint" style="margin-top:12px">Names added here can be used in splits right away. When that friend opens your invite link they pick their name and it becomes their account. You can only rename yourself or friends who have not joined.</p>
+    <p class="hint" style="margin:0 0 12px">Friends appear here as soon as they join with your group code.</p>
     <div class="card">${rows}</div>`;
 }
 
@@ -583,7 +578,8 @@ function settingsPanel(g) {
       <h3 class="section-title" style="margin-top:0">Group</h3>
       <label class="field"><span>Group name</span><input data-gs="name" value="${esc(g.name)}" maxlength="40" ${owner ? '' : 'disabled'}></label>
       <label class="field"><span>Currency</span><select data-gs="currency" ${owner ? '' : 'disabled'}>${CURRENCIES.map(c => `<option ${c === g.currency ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
-      <p class="hint" style="margin:0">${owner ? 'Changing currency only changes the symbol. Amounts are not converted. For a bill in another currency, use "Paid in another currency?" when adding it.' : 'Only the person who created the group can change its name or currency.'}</p>
+      <p class="hint" style="margin:0 0 ${owner ? 12 : 0}px">${owner ? 'Changing currency only changes the symbol. Amounts are not converted. For a bill in another currency, use "Paid in another currency?" when adding it.' : 'Only the person who created the group can change its name or currency.'}</p>
+      ${owner ? '<button class="btn ghost sm danger" data-act="delete-group">🗑 Delete this group</button>' : '<button class="btn ghost sm danger" data-act="leave-group">Leave this group</button>'}
     </div>
     <div class="card pad">
       <h3 class="section-title" style="margin-top:0">Your account</h3>
@@ -641,8 +637,8 @@ function groupModal() {
     <div class="modal-body">
       <label class="field"><span>Group name</span><input name="name" required maxlength="40" placeholder="Goa trip, Flat 302, Office lunch…" autofocus></label>
       <label class="field"><span>Currency</span><select name="currency">${CURRENCIES.map(c => `<option>${c}</option>`).join('')}</select></label>
-      <label class="field"><span>Other people (optional)</span><textarea name="members" rows="3" placeholder="Riya&#10;Kabir"></textarea></label>
-      <p class="hint">You are added automatically as <b>${esc(session.user.name)}</b>. Friends not typed here can join later with an invite link.</p>
+      <p class="hint">You are added automatically as <b>${esc(session.user.name)}</b>. After creating, share the group code and your friends can join with it.</p>
+      <p class="form-err" hidden></p>
     </div>
     <div class="modal-foot"><span class="status"></span><button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn primary">Create group</button></div>
   </form>`);
@@ -682,7 +678,7 @@ function evenPercents(ids) {
 
 function openExpense(e, preset) {
   const g = G();
-  if (g.members.length < 2) { toast('Add at least two people first'); ui.tab = 'members'; render(); return; }
+  if (g.members.length < 2) { toast('Friends must join first. Share the group code'); ui.tab = 'members'; render(); return; }
   form = newForm(g, e);
   if (preset) Object.assign(form, preset);
   renderFormModal();
@@ -1105,10 +1101,11 @@ function joinModal(g) {
     <div class="modal-head"><h2>Join “${esc(g.name)}”</h2><button type="button" class="icon-btn" data-act="close" aria-label="Close">✕</button></div>
     <div class="modal-body">
       <p class="help">${g.members.length} ${g.members.length === 1 ? 'person is' : 'people are'} in this group. After joining you can add your own expenses and see everyone's balances.</p>
-      <div class="block"><h3>Who are you?</h3><div class="split-list">
+      ${free.length ? '' : `<p class="help">You will join as <b>${esc(session.user.name)}</b>.<input type="hidden" name="who" value="__new"></p>`}
+      ${free.length ? `<div class="block"><h3>Who are you?</h3><div class="split-list">
         ${free.map(m => `<label class="split-row check-row"><input type="radio" name="who" value="${esc(m.id)}" ${match?.id === m.id ? 'checked' : ''}>${avatar(m, 'xs')}<span class="nm">${esc(m.name)}</span></label>`).join('')}
         <label class="split-row check-row"><input type="radio" name="who" value="__new" ${match ? '' : 'checked'}><span class="nm">I'm someone new (${esc(session.user.name)})</span></label>
-      </div></div>
+      </div></div>` : ''}
     </div>
     <div class="modal-foot"><span class="status"></span><button type="button" class="btn ghost" data-act="close">Not now</button><button class="btn primary">Join group</button></div></form>`);
 }
@@ -1368,20 +1365,11 @@ document.addEventListener('submit', ev => {
   }
 
   if (type === 'group') {
-    const me = session.user;
-    const others = [...new Set(String(d.get('members') || '').split(/[\n,]/).map(s => s.trim()).filter(Boolean))]
-      .filter(n => n.toLowerCase() !== (me.name || '').toLowerCase());
-    const members = [{ id: me.uid, name: me.name.slice(0, 30), upi: '', uid: me.uid }, ...others.map(n => ({ id: uid(), name: n.slice(0, 30), upi: '', uid: null }))];
-    backend.createGroup({ name: String(d.get('name')).trim() || 'My group', currency: d.get('currency'), members })
-      .then(id => { activate(id); ui.tab = 'members'; render(); closeModal(); toast('Group created. Share the code with your friends.'); })
-      .catch(fail);
-  }
-  if (type === 'add-member') {
-    const g = G(), name = String(d.get('name')).trim();
-    if (!name) return;
-    if (g.members.some(m => m.name.toLowerCase() === name.toLowerCase())) { toast(`${name} is already in the group`); return; }
-    backend.updateGroup(g.id, { members: [...g.members, { id: uid(), name: name.slice(0, 30), upi: String(d.get('upi') || '').trim(), uid: null }] }).catch(fail);
-    fm.reset(); $('[name="name"]', fm)?.focus();
+    const me = session.user, btn = $('.modal-foot .btn.primary', fm);
+    btn.disabled = true; btn.textContent = 'Creating…';
+    backend.createGroup({ name: String(d.get('name')).trim() || 'My group', currency: d.get('currency'), members: [{ id: me.uid, name: me.name.slice(0, 30), upi: '', uid: me.uid }] })
+      .then(id => { closeModal(); activate(id); ui.tab = 'members'; render(); toast('Group created. Share the code with your friends.'); })
+      .catch(e => { btn.disabled = false; btn.textContent = 'Create group'; fail(e); });
   }
 });
 
@@ -1402,7 +1390,7 @@ try {
 
 render();
 (async () => {
-  try { backend = await createBackend(); }
+  try { backend = await createBackend(); backend.onLateError = e => fail(e); }
   catch (e) { console.error(e); session.error = 'We could not connect to the server. Check your internet connection and try again.'; render(); return; }
   backend.onAuth(onAuth);
 })();

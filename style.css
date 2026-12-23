@@ -467,3 +467,4 @@ fieldset.ro:disabled .chip, fieldset.ro:disabled .seg button, fieldset.ro:disabl
 .modal .choose { grid-template-columns: 1fr; margin-top: 0; }
 .code-box { background: var(--bg); border: 2px dashed var(--accent); border-radius: var(--r-sm); text-align: center; font-size: 2rem; font-weight: 700; letter-spacing: .12em; padding: 14px 8px; margin-bottom: 12px; user-select: all; }
 @media (max-width: 720px) { .choose { grid-template-columns: 1fr; } }
+@media (max-width:560px){ .tabs{flex-wrap:wrap;overflow:visible;margin:0 0 18px;padding:0} .tabs .tab{flex:1 1 30%} }

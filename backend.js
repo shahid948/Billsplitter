@@ -199,14 +199,18 @@ async function firebaseBackend() {
       return s.exists() && !s.data().deleting ? { id: s.id, ...s.data() } : null;
     },
     async createGroup(g) {
-      const uid = auth.currentUser.uid;
+      const uid = auth.currentUser.uid, self = this;
       for (let i = 0; ; i++) {
         const code = newCode(), ref = F.doc(F.collection(db, 'groups'));
         const b = F.writeBatch(db);
         b.set(ref, clean({ ...g, code, ownerUid: uid, memberUids: [uid], created: Date.now() }));
         b.set(F.doc(db, 'codes', code), { gid: ref.id, ownerUid: uid });
-        try { await b.commit(); return ref.id; }
-        catch (e) { if (i >= 5 || e.code !== 'permission-denied') throw e; } // code already taken: try another
+        const done = b.commit().then(() => 'ok', e => e);
+        // The server can be slow to answer; the group is already saved locally, so don't keep the screen waiting.
+        const r = await Promise.race([done, new Promise(res => setTimeout(() => res('slow'), 2500))]);
+        if (r === 'ok') return ref.id;
+        if (r === 'slow') { done.then(x => { if (x !== 'ok' && self.onLateError) self.onLateError(x); }); return ref.id; }
+        if (i >= 5 || r.code !== 'permission-denied') throw r; // code already taken: try another
       }
     },
     async findGroupByCode(code) {
