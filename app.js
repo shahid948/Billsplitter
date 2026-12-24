@@ -964,6 +964,8 @@ function loginHTML() {
     </form>
     <div class="or"><span>or</span></div>
     <button class="btn ghost lg block" data-act="login-google" ${login.busy ? 'disabled' : ''}><span class="g">G</span> Continue with Google</button>`;
+  const googleOnly = `<button class="btn primary lg block" data-act="login-google" ${login.busy ? 'disabled' : ''}><span class="g">G</span> Continue with Google</button>
+    <p class="soon">📱 Phone number login is coming soon.</p>`;
   const otpStep = `<form data-form="login-otp" novalidate>
       <p class="help" style="margin-top:0">We sent a 6-digit code to <b>${esc(login.e164)}</b>. <button type="button" class="link" data-act="login-back">Change number</button></p>
       <label class="field"><span>Enter OTP</span><input class="otp mono" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="••••••" ${login.busy ? 'disabled' : ''} autofocus></label>
@@ -976,7 +978,7 @@ function loginHTML() {
       <p class="lead-sm">Split bills with friends. Everyone adds their own expenses from their own phone.</p>
       ${demo ? '<p class="demo-note"><b>Demo mode.</b> Data stays on this device. Type any number, the OTP is always <b class="mono">123456</b>.</p>' : ''}
       ${login.err ? `<p class="form-err" role="alert">${esc(login.err)}</p>` : ''}
-      ${login.step === 'phone' ? phoneStep : otpStep}
+      ${demo ? (login.step === 'phone' ? phoneStep : otpStep) : googleOnly}
       <div id="recaptcha"></div>
       <p class="fine" style="margin-top:18px">By continuing you agree to the <a href="terms.html">Terms</a> and <a href="privacy.html">Privacy Policy</a>.</p>
     </div></section>`;
@@ -986,7 +988,7 @@ function renderLogin() {
   app.dataset.view = 'login';
   app.innerHTML = loginHTML();
   $('#fab').hidden = true;
-  if (!login.busy) $(login.step === 'otp' ? '[name="code"]' : '[name="phone"]', app)?.focus();
+  if (!login.busy && backend?.mode === 'demo') $(login.step === 'otp' ? '[name="code"]' : '[name="phone"]', app)?.focus();
 }
 
 async function sendOtp(e164) {
