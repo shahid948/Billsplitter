@@ -469,3 +469,10 @@ fieldset.ro:disabled .chip, fieldset.ro:disabled .seg button, fieldset.ro:disabl
 @media (max-width: 720px) { .choose { grid-template-columns: 1fr; } }
 @media (max-width:560px){ .tabs{flex-wrap:wrap;overflow:visible;margin:0 0 18px;padding:0} .tabs .tab{flex:1 1 30%} }
 .soon{margin:14px 0 0;padding:10px 12px;border-radius:12px;background:var(--surface-2,rgba(0,0,0,.05));text-align:center;font-size:.9rem;color:var(--muted,#6b6b6b)}
+.seg{display:flex;gap:4px;padding:4px;border-radius:12px;background:var(--surface-2,rgba(0,0,0,.06));margin:0 0 16px}
+.seg button{flex:1;padding:9px 10px;border:0;border-radius:9px;background:transparent;font:inherit;font-weight:600;color:inherit;cursor:pointer}
+.seg button.on{background:var(--surface,#fff);box-shadow:0 1px 4px rgba(0,0,0,.12)}
+.guest-bar{background:#fff3d6;color:#5b4300;border-bottom:1px solid rgba(0,0,0,.08);font-size:.9rem}
+.guest-bar .wrap{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:8px;padding-bottom:8px}
+.guest-bar[hidden]{display:none}
+.demo-phone{margin-top:18px;font-size:.9rem}

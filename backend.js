@@ -52,7 +52,7 @@ function demoBackend() {
   const userObj = uid => {
     if (!uid) return null;
     const u = db0().users[uid] || {};
-    return { uid, name: u.name || '', phone: u.phone || '', email: u.email || '' };
+    return { uid, name: u.name || '', phone: u.phone || '', email: u.email || '', guest: !!u.guest };
   };
   const emit = () => authCb && authCb(userObj(uidNow()));
   const needAuth = () => { const u = uidNow(); if (!u) throw denied(); return u; };
@@ -73,6 +73,25 @@ function demoBackend() {
     async signInGoogle() {
       const d = db0(); d.users.g_demo ||= { name: 'Demo Google User', email: 'demo@example.com' }; d.session = 'g_demo'; write(d); emit();
     },
+    async signUpEmail({ name, email, password }) {
+      const d = db0(); const em = String(email).trim().toLowerCase();
+      if (Object.values(d.users).some(u => u.email === em && u.pw)) throw Object.assign(new Error('exists'), { code: 'auth/email-already-in-use' });
+      const uid = 'em_' + rid(8); d.users[uid] = { name, email: em, pw: password }; d.session = uid; write(d); emit();
+    },
+    async signInEmail({ email, password }) {
+      const d = db0(); const em = String(email).trim().toLowerCase();
+      const hit = Object.entries(d.users).find(([, u]) => u.email === em && u.pw === password);
+      if (!hit) throw Object.assign(new Error('bad'), { code: 'auth/invalid-credential' });
+      d.session = hit[0]; write(d); emit();
+    },
+    async resetPassword() {},
+    async signInGuest() { const uid = 'guest_' + rid(8); const d = db0(); d.users[uid] = { guest: true }; d.session = uid; write(d); emit(); },
+    async upgradeEmail({ name, email, password }) {
+      const u = needAuth(); const d = db0(); const em = String(email).trim().toLowerCase();
+      if (Object.values(d.users).some(x => x.email === em && x.pw)) throw Object.assign(new Error('exists'), { code: 'auth/email-already-in-use' });
+      d.users[u] = { ...d.users[u], name: name || d.users[u].name, email: em, pw: password, guest: false }; write(d); emit();
+    },
+    async upgradeGoogle() { const u = needAuth(); const d = db0(); d.users[u] = { ...d.users[u], name: d.users[u].name || 'Demo Google User', email: 'demo@example.com', guest: false }; write(d); emit(); },
     async signOut() { const d = db0(); d.session = null; write(d); emit(); },
     async saveProfile(uid, p) { const d = db0(); d.users[uid] = { ...d.users[uid], ...p }; write(d); emit(); },
     async deleteAccount() {
@@ -89,6 +108,7 @@ function demoBackend() {
     async getGroup(gid) { needAuth(); const g = db0().groups[gid]; return g && !g.deleting ? { id: gid, ...g } : null; },
     async createGroup(g) {
       const u = needAuth(); const d = db0(); const id = rid();
+      if (d.users[u]?.guest) throw denied();
       let code = newCode(); while (d.codes[code]) code = newCode();
       d.groups[id] = clean({ ...g, code, ownerUid: u, memberUids: [u], created: Date.now() }); d.codes[code] = { gid: id, ownerUid: u }; write(d); return id;
     },
@@ -148,18 +168,44 @@ async function firebaseBackend() {
     const dbId = firebaseConfig.databaseId || '(default)'; // set databaseId in firebase-config.js if your Firestore database is not named "(default)"
     db = F.initializeFirestore(app, { localCache: F.persistentLocalCache({ tabManager: F.persistentMultipleTabManager() }) }, dbId);
   } catch { db = F.getFirestore(app, firebaseConfig.databaseId || '(default)'); }
-  let verifier = null;
+  let verifier = null, authCb = null, signupName = null;
+  async function emitUser(fb) {
+    if (!authCb) return;
+    if (!fb) return authCb(null);
+    let name = signupName || fb.displayName || '';
+    try { const s = await F.getDoc(F.doc(db, 'users', fb.uid)); if (s.exists() && s.data().name) name = s.data().name; } catch { /* offline */ }
+    authCb({ uid: fb.uid, name, phone: fb.phoneNumber || '', email: fb.email || '', guest: fb.isAnonymous });
+  }
 
   return {
     mode: 'firebase',
     async init() { await auth.authStateReady?.(); },
     onAuth(cb) {
-      A.onAuthStateChanged(auth, async fb => {
-        if (!fb) return cb(null);
-        let name = fb.displayName || '';
-        try { const s = await F.getDoc(F.doc(db, 'users', fb.uid)); if (s.exists() && s.data().name) name = s.data().name; } catch { /* offline */ }
-        cb({ uid: fb.uid, name, phone: fb.phoneNumber || '', email: fb.email || '' });
-      });
+      authCb = cb;
+      A.onAuthStateChanged(auth, fb => emitUser(fb));
+    },
+    async signUpEmail({ name, email, password }) {
+      signupName = name;
+      try {
+        const c = await A.createUserWithEmailAndPassword(auth, email.trim(), password);
+        await this.saveProfile(c.user.uid, { name });
+      } finally { signupName = null; }
+    },
+    async signInEmail({ email, password }) { await A.signInWithEmailAndPassword(auth, email.trim(), password); },
+    async resetPassword(email) { await A.sendPasswordResetEmail(auth, email.trim()); },
+    async signInGuest() { await A.signInAnonymously(auth); },
+    // Turn the current guest into a real account (keeps all their groups and expenses)
+    async upgradeEmail({ name, email, password }) {
+      const fb = auth.currentUser;
+      await A.linkWithCredential(fb, A.EmailAuthProvider.credential(email.trim(), password));
+      await this.saveProfile(fb.uid, { name: name || undefined });
+      await emitUser(auth.currentUser);
+    },
+    async upgradeGoogle() {
+      const fb = auth.currentUser;
+      await A.linkWithPopup(fb, new A.GoogleAuthProvider());
+      await this.saveProfile(fb.uid, { name: fb.displayName || undefined });
+      await emitUser(auth.currentUser);
     },
     async startPhone(e164, containerId) {
       if (verifier) { try { verifier.clear(); } catch { /* ignore */ } verifier = null; }
@@ -179,7 +225,7 @@ async function firebaseBackend() {
     async signOut() { await A.signOut(auth); },
     async saveProfile(uid, p) {
       const fb = auth.currentUser;
-      await F.setDoc(F.doc(db, 'users', uid), clean({ name: p.name || '', phone: fb?.phoneNumber || '', email: fb?.email || '', updated: Date.now() }), { merge: true });
+      await F.setDoc(F.doc(db, 'users', uid), clean({ name: p.name || signupName || undefined, phone: fb?.phoneNumber || '', email: fb?.email || '', updated: Date.now() }), { merge: true });
     },
     async deleteAccount() {
       const fb = auth.currentUser;

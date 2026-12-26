@@ -252,6 +252,7 @@ function render() {
   applyTheme();
   renderGroupSelect();
   renderUserBtn();
+  renderGuestBar();
   const app = $('#app');
   $('#fab').hidden = true;
   if (session.error) { app.dataset.view = 'error'; app.innerHTML = emptyHTML('⚠️', 'Could not start Bill Splitter', esc(session.error), '<button class="btn primary" data-act="reload">Try again</button>'); return; }
@@ -287,6 +288,12 @@ function renderGroupSelect() {
   sel.hidden = !state.groups.length;
   sel.innerHTML = state.groups.map(g => `<option value="${esc(g.id)}" ${g.id === state.active ? 'selected' : ''}>${esc(g.name)}</option>`).join('');
 }
+function renderGuestBar() {
+  const el = $('#guestBar'); if (!el) return;
+  const on = !!(session.user && session.user.guest);
+  el.hidden = !on;
+  if (on) el.innerHTML = '<div class="wrap"><span>👤 Guest. Your data stays on this phone only.</span><button class="btn sm primary" data-act="save-account">Save account</button></div>';
+}
 function renderUserBtn() {
   const u = session.user, b = $('#userBtn');
   $('.group-switch').hidden = !u;
@@ -308,7 +315,7 @@ function choiceHTML() {
     <div class="card pad choice">
       <span class="fi">➕</span><h3>Create a group</h3>
       <p>Start a group for a trip, flat or dinner. You get a code to share with friends.</p>
-      <button class="btn primary lg block" data-act="new-group">Create group</button>
+      <button class="btn primary lg block" data-act="new-group">${session.user?.guest ? 'Create account to make groups' : 'Create group'}</button>
     </div>
     <form class="card pad choice" data-form="join-code" novalidate>
       <span class="fi">🔑</span><h3>Join a group</h3>
@@ -589,8 +596,7 @@ function settingsPanel(g) {
     <div class="card pad">
       <h3 class="section-title" style="margin-top:0">Export</h3>
       <div class="btn-stack">
-        <button class="btn ghost sm" data-act="export-json">⬇ Backup this group (JSON)</button>
-        <button class="btn ghost sm" data-act="export-csv">⬇ Export CSV (Excel)</button>
+        <button class="btn ghost sm" data-act="export-csv">⬇ Download Excel sheet (CSV)</button>
       </div>
       <p class="hint" style="margin:12px 0 0">Your groups are stored safely in your account, so you can open them from any phone.</p>
     </div>
@@ -631,7 +637,22 @@ function confirmModal(title, text, okLabel, onOk) {
   confirmModal.cb = onOk;
 }
 
+function saveAccountModal(why) {
+  openModal(`<form data-form="save-account">
+    <div class="modal-head"><h2>Save your account</h2><button type="button" class="icon-btn" data-act="close" aria-label="Close">✕</button></div>
+    <div class="modal-body">
+      <p class="help" style="margin-top:0">${why || 'You are using Bill Splitter as a guest. If you clear your browser or change phone, your groups are lost.'} Create an account to keep everything and to create groups. Your current groups and expenses stay with you.</p>
+      <label class="field"><span>Your name</span><input name="name" maxlength="30" value="${esc(session.user.name)}"></label>
+      <label class="field"><span>Email</span><input name="email" type="email" autocomplete="email"></label>
+      <label class="field"><span>Password (at least 8 characters)</span><input name="password" type="password" autocomplete="new-password"></label>
+      <p class="form-err" role="alert" hidden></p>
+      <button type="button" class="btn ghost block" data-act="save-google"><span class="g">G</span> Save with Google instead</button>
+    </div>
+    <div class="modal-foot"><span class="status"></span><button type="button" class="btn ghost" data-act="close">Later</button><button class="btn primary">Save account</button></div>
+  </form>`);
+}
 function groupModal() {
+  if (session.user?.guest) { saveAccountModal('Guests cannot create groups.'); return; }
   openModal(`<form data-form="group">
     <div class="modal-head"><h2>New group</h2><button type="button" class="icon-btn" data-act="close" aria-label="Close">✕</button></div>
     <div class="modal-body">
@@ -927,7 +948,7 @@ async function copyText(text, msg = 'Summary copied') {
 }
 
 /* ---------------- Login ---------------- */
-const login = { step: 'phone', cc: '+91', phone: '', busy: false, err: '', confirmation: null, e164: '' };
+const login = { mode: 'in', name: '', email: '', step: 'phone', cc: '+91', phone: '', busy: false, err: '', confirmation: null, e164: '' };
 const COUNTRIES = [['+91', 'India +91'], ['+1', 'US/Canada +1'], ['+44', 'UK +44'], ['+971', 'UAE +971'], ['+65', 'Singapore +65'], ['+61', 'Australia +61'],
   ['+977', 'Nepal +977'], ['+94', 'Sri Lanka +94'], ['+880', 'Bangladesh +880'], ['+60', 'Malaysia +60'], ['+966', 'Saudi +966'], ['+974', 'Qatar +974']];
 
@@ -946,6 +967,15 @@ function errMsg(e) {
     'auth/captcha-check-failed': 'Verification failed. Refresh the page and try again.',
     'auth/quota-exceeded': 'Today\'s SMS limit is reached. Please use Google sign-in.',
     'auth/requires-recent-login': 'For security, sign out, sign in again, then retry.',
+    'auth/email-already-in-use': 'This email already has an account. Use Log in instead.',
+    'auth/invalid-credential': 'Wrong email or password.',
+    'auth/wrong-password': 'Wrong email or password.',
+    'auth/user-not-found': 'Wrong email or password.',
+    'auth/invalid-email': 'That email does not look right.',
+    'auth/weak-password': 'Password must be at least 8 characters.',
+    'auth/missing-password': 'Enter your password.',
+    'auth/admin-restricted-operation': 'Guest login is not turned on yet.',
+    'auth/credential-already-in-use': 'That account already exists. Log in with it instead.',
     'unavailable': 'Could not reach the server. Check your internet, and that the Firestore database is set up (see SETUP.md).',
   }[e?.code || ''];
   return m !== undefined ? m : (e?.message || 'Something went wrong. Please try again.');
@@ -961,11 +991,21 @@ function loginHTML() {
           <input name="phone" type="tel" inputmode="tel" autocomplete="tel-national" placeholder="98765 43210" value="${esc(login.phone)}" aria-label="Mobile number" ${login.busy ? 'disabled' : ''}>
         </div></label>
       <button class="btn primary lg block" ${login.busy ? 'disabled' : ''}>${login.busy ? 'Sending…' : 'Send OTP'}</button>
+    </form>`;
+  const up = login.mode === 'up', dis = login.busy ? 'disabled' : '';
+  const emailForm = `<div class="seg" role="tablist"><button type="button" class="${up ? '' : 'on'}" data-act="login-mode" data-v="in">Log in</button><button type="button" class="${up ? 'on' : ''}" data-act="login-mode" data-v="up">Sign up</button></div>
+    <form data-form="login-email" novalidate>
+      ${up ? `<label class="field"><span>Your name</span><input name="name" maxlength="30" autocomplete="name" value="${esc(login.name)}" ${dis}></label>` : ''}
+      <label class="field"><span>Email</span><input name="email" type="email" autocomplete="email" inputmode="email" value="${esc(login.email)}" ${dis}></label>
+      <label class="field"><span>Password${up ? ' (at least 8 characters)' : ''}</span><input name="password" type="password" autocomplete="${up ? 'new-password' : 'current-password'}" ${dis}></label>
+      <button class="btn primary lg block" ${dis}>${login.busy ? 'Please wait…' : up ? 'Create account' : 'Log in'}</button>
+      ${up ? '' : '<button type="button" class="link" style="margin-top:12px" data-act="login-forgot">Forgot password?</button>'}
     </form>
     <div class="or"><span>or</span></div>
-    <button class="btn ghost lg block" data-act="login-google" ${login.busy ? 'disabled' : ''}><span class="g">G</span> Continue with Google</button>`;
-  const googleOnly = `<button class="btn primary lg block" data-act="login-google" ${login.busy ? 'disabled' : ''}><span class="g">G</span> Continue with Google</button>
-    <p class="soon">📱 Phone number login is coming soon.</p>`;
+    <button class="btn ghost lg block" data-act="login-google" ${dis}><span class="g">G</span> Continue with Google</button>
+    <button class="btn ghost lg block" style="margin-top:10px" data-act="login-guest" ${dis}>👤 Continue as guest</button>
+    <p class="soon">Guests can join groups with a code and add their own expenses, but cannot create groups. Phone number login is coming soon.</p>`;
+  const googleOnly = emailForm;
   const otpStep = `<form data-form="login-otp" novalidate>
       <p class="help" style="margin-top:0">We sent a 6-digit code to <b>${esc(login.e164)}</b>. <button type="button" class="link" data-act="login-back">Change number</button></p>
       <label class="field"><span>Enter OTP</span><input class="otp mono" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="••••••" ${login.busy ? 'disabled' : ''} autofocus></label>
@@ -976,9 +1016,10 @@ function loginHTML() {
       <img class="logo-img big" src="icons/logo.svg" alt="" width="64" height="64">
       <h1>Welcome to Bill Splitter</h1>
       <p class="lead-sm">Split bills with friends. Everyone adds their own expenses from their own phone.</p>
-      ${demo ? '<p class="demo-note"><b>Demo mode.</b> Data stays on this device. Type any number, the OTP is always <b class="mono">123456</b>.</p>' : ''}
+      ${demo ? '<p class="demo-note"><b>Demo mode.</b> Data stays on this device only.</p>' : ''}
       ${login.err ? `<p class="form-err" role="alert">${esc(login.err)}</p>` : ''}
-      ${demo ? (login.step === 'phone' ? phoneStep : otpStep) : googleOnly}
+      ${googleOnly}
+      ${demo ? `<details class="demo-phone" open><summary>Test login (demo only)</summary>${login.step === 'phone' ? phoneStep : otpStep}</details>` : ''}
       <div id="recaptcha"></div>
       <p class="fine" style="margin-top:18px">By continuing you agree to the <a href="terms.html">Terms</a> and <a href="privacy.html">Privacy Policy</a>.</p>
     </div></section>`;
@@ -988,7 +1029,7 @@ function renderLogin() {
   app.dataset.view = 'login';
   app.innerHTML = loginHTML();
   $('#fab').hidden = true;
-  if (!login.busy && backend?.mode === 'demo') $(login.step === 'otp' ? '[name="code"]' : '[name="phone"]', app)?.focus();
+  if (!login.busy && backend?.mode === 'demo' && login.step === 'otp') $('[name="code"]', app)?.focus();
 }
 
 async function sendOtp(e164) {
@@ -1005,6 +1046,32 @@ async function verifyOtp(code) {
   login.busy = false;
   if (!session.user) renderLogin();
 }
+async function emailAuth(fm) {
+  const d = new FormData(fm), email = String(d.get('email') || '').trim(), password = String(d.get('password') || '');
+  const name = String(d.get('name') || '').trim().slice(0, 30);
+  login.email = email; login.name = name;
+  const up = login.mode === 'up';
+  if (up && !name) { login.err = 'Enter your name.'; renderLogin(); return; }
+  if (!/^\S+@\S+\.\S+$/.test(email)) { login.err = 'That email does not look right.'; renderLogin(); return; }
+  if (up && password.length < 8) { login.err = 'Password must be at least 8 characters.'; renderLogin(); return; }
+  if (!password) { login.err = 'Enter your password.'; renderLogin(); return; }
+  login.busy = true; login.err = ''; renderLogin();
+  try { await (up ? backend.signUpEmail({ name, email, password }) : backend.signInEmail({ email, password })); login.password = ''; }
+  catch (e) { login.err = errMsg(e); }
+  login.busy = false;
+  if (!session.user) renderLogin();
+}
+async function forgotPassword() {
+  const email = ($('[name="email"]', $('#app'))?.value || login.email || '').trim();
+  if (!/^\S+@\S+\.\S+$/.test(email)) { login.err = 'Type your email above first, then tap Forgot password.'; renderLogin(); return; }
+  login.email = email;
+  try { await backend.resetPassword(email); login.err = ''; toast('If that email has an account, a reset link is on its way.'); }
+  catch (e) { login.err = errMsg(e); renderLogin(); }
+}
+async function loginGuest() {
+  login.err = '';
+  try { await backend.signInGuest(); } catch (e) { login.err = errMsg(e); renderLogin(); }
+}
 async function loginGoogle() {
   login.err = '';
   try { await backend.signInGoogle(); } catch (e) { login.err = errMsg(e); renderLogin(); }
@@ -1019,7 +1086,7 @@ function onAuth(user) {
   if (!user) {
     unsubGroups?.(); unsubExp?.(); unsubGroups = unsubExp = null; watchedGid = null;
     state.groups = []; session.groupsLoaded = false;
-    closeModal(); login.step = 'phone'; login.busy = false;
+    closeModal(); login.step = 'phone'; login.busy = false; login.mode = 'in'; login.err = '';
     $('#app').dataset.view = ''; render(); return;
   }
   if (changed) {
@@ -1136,7 +1203,8 @@ function accountModal() {
   const u = session.user;
   openModal(`<div class="modal-head"><h2>Your account</h2><button class="icon-btn" data-act="close" aria-label="Close">✕</button></div>
     <div class="modal-body">
-      <div class="acct">${avatar({ name: u.name || '?' })}<div><b>${esc(u.name)}</b><small>${esc(u.phone || u.email || 'Demo user')}</small></div></div>
+      <div class="acct">${avatar({ name: u.name || '?' })}<div><b>${esc(u.name)}</b><small>${esc(u.guest ? 'Guest' : (u.phone || u.email || 'Demo user'))}</small></div></div>
+      ${u.guest ? '<button class="btn primary sm" data-act="save-account" style="margin-bottom:12px">Save my account</button>' : ''}
       <label class="field"><span>Display name</span><input id="nameInput" value="${esc(u.name)}" maxlength="30"></label>
       <button class="btn ghost sm" data-act="save-name">Save name</button>
       <p class="hint" style="margin-top:12px">To change how you appear inside a group you already joined, edit your name under <b>People</b>.</p>
@@ -1196,6 +1264,11 @@ document.addEventListener('click', ev => {
 
     /* --- login and account --- */
     case 'login-google': loginGoogle(); break;
+    case 'login-guest': loginGuest(); break;
+    case 'login-forgot': forgotPassword(); break;
+    case 'login-mode': login.mode = v; login.err = ''; renderLogin(); break;
+    case 'save-account': saveAccountModal(); break;
+    case 'save-google': backend.upgradeGoogle().then(() => { closeModal(); render(); toast('Account saved'); }).catch(fail); break;
     case 'login-back': login.step = 'phone'; login.err = ''; renderLogin(); break;
     case 'login-resend': sendOtp(login.e164); break;
     case 'account': accountModal(); break;
@@ -1280,7 +1353,6 @@ document.addEventListener('click', ev => {
       break;
 
     /* --- settings --- */
-    case 'export-json': download(`hisaab-${slug(g.name)}.json`, JSON.stringify(g, null, 2)); break;
     case 'export-csv': exportCSV(g); break;
     case 'delete-group':
       confirmModal('Delete this group for everyone?', `<b>${esc(g.name)}</b> and all of its expenses will be deleted for <b>every member</b>. This cannot be undone.`, 'Delete group',
@@ -1298,6 +1370,7 @@ document.addEventListener('input', ev => {
     return;
   }
   if (t.closest('[data-form="login-phone"]')) { if (t.name === 'phone') login.phone = t.value; return; }
+  if (t.closest('[data-form="login-email"]')) { if (t.name === 'email') login.email = t.value; if (t.name === 'name') login.name = t.value; return; }
   if (t.name === 'code' && t.closest('[data-form="join-code"]')) { t.value = showCode(normCode(t.value).slice(0, 8)); t.closest('form').querySelector('.form-err').hidden = true; return; }
   if (!form || !t.closest('.modal')) return;
   const f = form;
@@ -1349,6 +1422,14 @@ document.addEventListener('submit', ev => {
     const ok = login.cc === '+91' ? /^[6-9]\d{9}$/.test(digits) : /^\d{6,14}$/.test(digits);
     if (!ok) { login.err = login.cc === '+91' ? 'Enter a valid 10-digit Indian mobile number.' : 'Enter a valid mobile number.'; renderLogin(); return; }
     sendOtp(login.cc + digits);
+  }
+  if (type === 'login-email') emailAuth(fm);
+  if (type === 'save-account') {
+    const email = String(d.get('email') || '').trim(), password = String(d.get('password') || ''), name = String(d.get('name') || '').trim().slice(0, 30) || session.user.name;
+    const err = $('.form-err', fm), show = m => { err.textContent = m; err.hidden = !m; };
+    if (!/^\S+@\S+\.\S+$/.test(email)) return show('That email does not look right.');
+    if (password.length < 8) return show('Password must be at least 8 characters.');
+    backend.upgradeEmail({ name, email, password }).then(() => { closeModal(); render(); toast('Account saved. You can log in from any phone.'); }).catch(e => show(errMsg(e)));
   }
   if (type === 'login-otp') verifyOtp(String(d.get('code') || '').trim());
 

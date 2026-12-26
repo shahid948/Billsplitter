@@ -5,6 +5,8 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     function signedIn() { return request.auth != null; }
+    // Guests (anonymous sign-in) can join groups and add expenses, but cannot create groups
+    function realUser() { return signedIn() && request.auth.token.firebase.sign_in_provider != 'anonymous'; }
     function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
 
     // ---- Profiles: each person can only see and change their own ----
@@ -17,7 +19,7 @@ service cloud.firestore {
     // ---- Join codes: code -> group. Anyone signed in can look ONE code up (get), nobody can list them ----
     match /codes/{code} {
       allow get: if signedIn();
-      allow create: if signedIn() && code.matches('[A-Z2-9]{8}')
+      allow create: if realUser() && code.matches('[A-Z2-9]{8}')
         && request.resource.data.ownerUid == request.auth.uid
         && getAfter(/databases/$(database)/documents/groups/$(request.resource.data.gid)).data.ownerUid == request.auth.uid
         && getAfter(/databases/$(database)/documents/groups/$(request.resource.data.gid)).data.code == code;
@@ -31,7 +33,7 @@ service cloud.firestore {
       allow get: if signedIn();
       allow list: if signedIn() && request.auth.uid in resource.data.memberUids;
 
-      allow create: if signedIn()
+      allow create: if realUser()
         && request.resource.data.ownerUid == request.auth.uid
         && request.resource.data.memberUids == [request.auth.uid]
         && request.resource.data.name is string && request.resource.data.name.size() <= 60
